@@ -215,6 +215,10 @@ fn handle_key(
             ui.theme = ui.theme.next();
             ui.set_status(format!("Theme: {}", ui.theme.as_str()));
         }
+        KeyCode::Char('l') => {
+            ui.layout = ui.layout.toggle();
+            ui.set_status(format!("Overview layout: {}", ui.layout.label()));
+        }
         KeyCode::Char('+') | KeyCode::Char('=') => {
             let cur = engine.interval.as_millis() as u64;
             let next_ms = step_interval_faster(cur);
@@ -232,6 +236,7 @@ fn handle_key(
                 interval_ms: engine.interval.as_millis() as u64,
                 temp_unit: ui.temp_unit,
                 theme: ui.theme,
+                layout: ui.layout,
                 cpu_warn_pct: ui.cpu_warn_pct,
                 mem_warn_pct: ui.mem_warn_pct,
                 temp_warn_c: ui.temp_warn_c,

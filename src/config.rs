@@ -56,23 +56,76 @@ impl TempUnit {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayoutMode {
+    /// Style A: Precision Cockpit (2x3 rounded dashboard cards with area/mirror graphs & segmented bars)
+    Cockpit,
+    /// Style C: iStat Menus HUD (menubar telemetry strip + large left oscilloscopes + right hardware drawer)
+    Hud,
+}
+
+impl LayoutMode {
+    pub fn toggle(self) -> Self {
+        match self {
+            LayoutMode::Cockpit => LayoutMode::Hud,
+            LayoutMode::Hud => LayoutMode::Cockpit,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LayoutMode::Cockpit => "cockpit",
+            LayoutMode::Hud => "hud",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            LayoutMode::Cockpit => "Cockpit",
+            LayoutMode::Hud => "HUD",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "cockpit" | "dashboard" | "grid" => Some(LayoutMode::Cockpit),
+            "hud" | "focus" | "istat" => Some(LayoutMode::Hud),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThemePreset {
-    Default,
-    Ocean,
+    Macos,
+    Nord,
     Amber,
+    Tokyo,
     Mono,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct ThemePalette {
+    pub border: Color,
+    pub text: Color,
+    pub muted: Color,
+    pub track: Color,
     pub accent: Color,
     pub cpu: Color,
+    pub cpu_sys: Color,
     pub mem: Color,
+    pub mem_wired: Color,
+    pub mem_comp: Color,
+    pub mem_cached: Color,
     pub disk: Color,
+    pub disk_read: Color,
+    pub disk_write: Color,
     pub net: Color,
+    pub net_tx: Color,
     pub power: Color,
     pub thermal: Color,
-    pub muted: Color,
+    pub ok: Color,
+    pub warn: Color,
+    pub crit: Color,
     pub tab_active_fg: Color,
     pub tab_active_bg: Color,
 }
@@ -80,27 +133,30 @@ pub struct ThemePalette {
 impl ThemePreset {
     pub fn next(self) -> Self {
         match self {
-            ThemePreset::Default => ThemePreset::Ocean,
-            ThemePreset::Ocean => ThemePreset::Amber,
-            ThemePreset::Amber => ThemePreset::Mono,
-            ThemePreset::Mono => ThemePreset::Default,
+            ThemePreset::Macos => ThemePreset::Nord,
+            ThemePreset::Nord => ThemePreset::Amber,
+            ThemePreset::Amber => ThemePreset::Tokyo,
+            ThemePreset::Tokyo => ThemePreset::Mono,
+            ThemePreset::Mono => ThemePreset::Macos,
         }
     }
 
     pub fn as_str(self) -> &'static str {
         match self {
-            ThemePreset::Default => "default",
-            ThemePreset::Ocean => "ocean",
+            ThemePreset::Macos => "macos",
+            ThemePreset::Nord => "nord",
             ThemePreset::Amber => "amber",
+            ThemePreset::Tokyo => "tokyo",
             ThemePreset::Mono => "mono",
         }
     }
 
     pub fn from_str(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
-            "default" => Some(ThemePreset::Default),
-            "ocean" => Some(ThemePreset::Ocean),
+            "macos" | "default" => Some(ThemePreset::Macos),
+            "nord" | "ocean" => Some(ThemePreset::Nord),
             "amber" => Some(ThemePreset::Amber),
+            "tokyo" | "tokyonight" => Some(ThemePreset::Tokyo),
             "mono" => Some(ThemePreset::Mono),
             _ => None,
         }
@@ -108,51 +164,128 @@ impl ThemePreset {
 
     pub fn palette(self) -> ThemePalette {
         match self {
-            ThemePreset::Default => ThemePalette {
-                accent: Color::Cyan,
-                cpu: Color::Cyan,
-                mem: Color::Magenta,
-                disk: Color::Yellow,
-                net: Color::Green,
-                power: Color::LightBlue,
-                thermal: Color::Red,
-                muted: Color::DarkGray,
-                tab_active_fg: Color::Black,
-                tab_active_bg: Color::Cyan,
+            ThemePreset::Macos => ThemePalette {
+                border: Color::Rgb(72, 79, 88),
+                text: Color::Rgb(230, 237, 243),
+                muted: Color::Rgb(139, 148, 158),
+                track: Color::Rgb(48, 54, 61),
+                accent: Color::Rgb(88, 166, 255),
+                cpu: Color::Rgb(88, 166, 255),
+                cpu_sys: Color::Rgb(248, 81, 73),
+                mem: Color::Rgb(188, 140, 255),
+                mem_wired: Color::Rgb(240, 136, 62),
+                mem_comp: Color::Rgb(210, 153, 34),
+                mem_cached: Color::Rgb(110, 118, 129),
+                disk: Color::Rgb(227, 179, 65),
+                disk_read: Color::Rgb(63, 185, 80),
+                disk_write: Color::Rgb(240, 136, 62),
+                net: Color::Rgb(63, 185, 80),
+                net_tx: Color::Rgb(57, 197, 207),
+                power: Color::Rgb(121, 192, 255),
+                thermal: Color::Rgb(255, 123, 114),
+                ok: Color::Rgb(63, 185, 80),
+                warn: Color::Rgb(210, 153, 34),
+                crit: Color::Rgb(248, 81, 73),
+                tab_active_fg: Color::Rgb(13, 17, 23),
+                tab_active_bg: Color::Rgb(88, 166, 255),
             },
-            ThemePreset::Ocean => ThemePalette {
-                accent: Color::LightCyan,
-                cpu: Color::LightCyan,
-                mem: Color::LightBlue,
-                disk: Color::Cyan,
-                net: Color::LightGreen,
-                power: Color::Blue,
-                thermal: Color::LightMagenta,
-                muted: Color::DarkGray,
-                tab_active_fg: Color::Black,
-                tab_active_bg: Color::LightCyan,
+            ThemePreset::Nord => ThemePalette {
+                border: Color::Rgb(76, 86, 106),
+                text: Color::Rgb(236, 239, 244),
+                muted: Color::Rgb(129, 161, 193),
+                track: Color::Rgb(59, 66, 82),
+                accent: Color::Rgb(136, 192, 208),
+                cpu: Color::Rgb(136, 192, 208),
+                cpu_sys: Color::Rgb(191, 97, 106),
+                mem: Color::Rgb(180, 142, 173),
+                mem_wired: Color::Rgb(208, 135, 112),
+                mem_comp: Color::Rgb(235, 203, 139),
+                mem_cached: Color::Rgb(129, 161, 193),
+                disk: Color::Rgb(235, 203, 139),
+                disk_read: Color::Rgb(163, 190, 140),
+                disk_write: Color::Rgb(208, 135, 112),
+                net: Color::Rgb(163, 190, 140),
+                net_tx: Color::Rgb(143, 188, 187),
+                power: Color::Rgb(129, 161, 193),
+                thermal: Color::Rgb(208, 135, 112),
+                ok: Color::Rgb(163, 190, 140),
+                warn: Color::Rgb(235, 203, 139),
+                crit: Color::Rgb(191, 97, 106),
+                tab_active_fg: Color::Rgb(46, 52, 64),
+                tab_active_bg: Color::Rgb(136, 192, 208),
             },
             ThemePreset::Amber => ThemePalette {
-                accent: Color::Yellow,
-                cpu: Color::Yellow,
-                mem: Color::LightYellow,
-                disk: Color::LightRed,
-                net: Color::LightGreen,
-                power: Color::Cyan,
-                thermal: Color::Red,
-                muted: Color::DarkGray,
-                tab_active_fg: Color::Black,
-                tab_active_bg: Color::Yellow,
+                border: Color::Rgb(110, 80, 28),
+                text: Color::Rgb(255, 232, 184),
+                muted: Color::Rgb(176, 136, 64),
+                track: Color::Rgb(64, 47, 18),
+                accent: Color::Rgb(255, 176, 0),
+                cpu: Color::Rgb(255, 176, 0),
+                cpu_sys: Color::Rgb(255, 92, 51),
+                mem: Color::Rgb(255, 209, 102),
+                mem_wired: Color::Rgb(255, 128, 0),
+                mem_comp: Color::Rgb(224, 159, 62),
+                mem_cached: Color::Rgb(148, 115, 56),
+                disk: Color::Rgb(255, 196, 61),
+                disk_read: Color::Rgb(255, 209, 102),
+                disk_write: Color::Rgb(255, 107, 53),
+                net: Color::Rgb(255, 196, 61),
+                net_tx: Color::Rgb(255, 140, 0),
+                power: Color::Rgb(255, 224, 130),
+                thermal: Color::Rgb(255, 107, 53),
+                ok: Color::Rgb(255, 209, 102),
+                warn: Color::Rgb(255, 140, 0),
+                crit: Color::Rgb(255, 72, 56),
+                tab_active_fg: Color::Rgb(24, 16, 4),
+                tab_active_bg: Color::Rgb(255, 176, 0),
+            },
+            ThemePreset::Tokyo => ThemePalette {
+                border: Color::Rgb(65, 72, 104),
+                text: Color::Rgb(192, 202, 245),
+                muted: Color::Rgb(122, 162, 247),
+                track: Color::Rgb(41, 46, 66),
+                accent: Color::Rgb(125, 207, 255),
+                cpu: Color::Rgb(125, 207, 255),
+                cpu_sys: Color::Rgb(247, 118, 142),
+                mem: Color::Rgb(187, 154, 247),
+                mem_wired: Color::Rgb(255, 158, 100),
+                mem_comp: Color::Rgb(224, 175, 104),
+                mem_cached: Color::Rgb(86, 95, 137),
+                disk: Color::Rgb(224, 175, 104),
+                disk_read: Color::Rgb(158, 206, 106),
+                disk_write: Color::Rgb(255, 158, 100),
+                net: Color::Rgb(158, 206, 106),
+                net_tx: Color::Rgb(125, 207, 255),
+                power: Color::Rgb(122, 162, 247),
+                thermal: Color::Rgb(247, 118, 142),
+                ok: Color::Rgb(158, 206, 106),
+                warn: Color::Rgb(224, 175, 104),
+                crit: Color::Rgb(247, 118, 142),
+                tab_active_fg: Color::Rgb(26, 27, 38),
+                tab_active_bg: Color::Rgb(125, 207, 255),
             },
             ThemePreset::Mono => ThemePalette {
+                border: Color::DarkGray,
+                text: Color::White,
+                muted: Color::DarkGray,
+                track: Color::DarkGray,
                 accent: Color::White,
                 cpu: Color::White,
-                mem: Color::Gray,
-                disk: Color::Gray,
+                cpu_sys: Color::Gray,
+                mem: Color::White,
+                mem_wired: Color::Gray,
+                mem_comp: Color::Gray,
+                mem_cached: Color::DarkGray,
+                disk: Color::White,
+                disk_read: Color::White,
+                disk_write: Color::Gray,
                 net: Color::White,
-                power: Color::Gray,
+                net_tx: Color::Gray,
+                power: Color::White,
                 thermal: Color::White,
-                muted: Color::DarkGray,
+                ok: Color::White,
+                warn: Color::Gray,
+                crit: Color::Red,
                 tab_active_fg: Color::Black,
                 tab_active_bg: Color::White,
             },
@@ -165,6 +298,7 @@ pub struct AppConfig {
     pub interval_ms: u64,
     pub temp_unit: TempUnit,
     pub theme: ThemePreset,
+    pub layout: LayoutMode,
     /// Alert highlight threshold for CPU usage % (default 80)
     pub cpu_warn_pct: u8,
     /// Alert highlight threshold for Memory usage % (default 85)
@@ -182,7 +316,8 @@ impl Default for AppConfig {
         Self {
             interval_ms: 1000,
             temp_unit: TempUnit::Celsius,
-            theme: ThemePreset::Default,
+            theme: ThemePreset::Macos,
+            layout: LayoutMode::Cockpit,
             cpu_warn_pct: 80,
             mem_warn_pct: 85,
             temp_warn_c: 85,
@@ -273,7 +408,7 @@ impl AppConfig {
         Ok(path)
     }
 
-    /// Parses the flat root-table TOML subset supported by `istat` (`interval_ms`, `temp_unit`, `theme`).
+    /// Parses the flat root-table TOML subset supported by `istat`.
     /// Keys inside nested `[table]` sections are ignored; TOML numeric underscores (`1_000`) are accepted.
     pub fn parse_toml(input: &str) -> Self {
         let mut cfg = Self::default();
@@ -317,6 +452,13 @@ impl AppConfig {
                         }
                     }
                 }
+                "layout" => {
+                    if let Some(s) = parse_toml_string(raw_val) {
+                        if let Some(l) = LayoutMode::from_str(&s) {
+                            cfg.layout = l;
+                        }
+                    }
+                }
                 "cpu_warn_pct" => {
                     if let Ok(v) = raw_val.replace('_', "").parse::<i64>() {
                         cfg.cpu_warn_pct = v.clamp(10, 100) as u8;
@@ -354,6 +496,7 @@ impl AppConfig {
              interval_ms = {}\n\
              temp_unit = \"{}\"\n\
              theme = \"{}\"\n\
+             layout = \"{}\"\n\
              cpu_warn_pct = {}\n\
              mem_warn_pct = {}\n\
              temp_warn_c = {}\n\
@@ -362,6 +505,7 @@ impl AppConfig {
             self.interval_ms.clamp(250, 10_000),
             self.temp_unit.as_str(),
             self.theme.as_str(),
+            self.layout.as_str(),
             self.cpu_warn_pct.clamp(10, 100),
             self.mem_warn_pct.clamp(10, 100),
             self.temp_warn_c.clamp(40, 120),
@@ -419,7 +563,7 @@ pub fn step_interval_faster(current_ms: u64) -> u64 {
             return p;
         }
     }
-    INTERVAL_PRESETS_MS[0]
+    current_ms.min(INTERVAL_PRESETS_MS[0])
 }
 
 pub fn step_interval_slower(current_ms: u64) -> u64 {
@@ -428,7 +572,7 @@ pub fn step_interval_slower(current_ms: u64) -> u64 {
             return p;
         }
     }
-    *INTERVAL_PRESETS_MS.last().unwrap_or(&5000)
+    current_ms.max(*INTERVAL_PRESETS_MS.last().unwrap_or(&5000))
 }
 
 #[cfg(test)]
@@ -440,7 +584,8 @@ mod tests {
         let cfg = AppConfig {
             interval_ms: 500,
             temp_unit: TempUnit::Fahrenheit,
-            theme: ThemePreset::Ocean,
+            theme: ThemePreset::Nord,
+            layout: LayoutMode::Hud,
             cpu_warn_pct: 75,
             mem_warn_pct: 90,
             temp_warn_c: 88,
@@ -451,11 +596,16 @@ mod tests {
         let parsed = AppConfig::parse_toml(&encoded);
         assert_eq!(parsed, cfg);
 
-        let noisy = "# comment\ninterval_ms = 1_500 # underscores\ntemp_unit = 'F'\ntheme = \"amber\"\n[other]\ntheme = \"mono\"\ninterval_ms = 500\n";
+        let noisy = "# comment\ninterval_ms = 1_500 # underscores\ntemp_unit = 'F'\ntheme = \"amber\"\nlayout = \"hud\"\n[other]\ntheme = \"mono\"\ninterval_ms = 500\n";
         let parsed_noisy = AppConfig::parse_toml(noisy);
         assert_eq!(parsed_noisy.interval_ms, 1500);
         assert_eq!(parsed_noisy.temp_unit, TempUnit::Fahrenheit);
         assert_eq!(parsed_noisy.theme, ThemePreset::Amber);
+        assert_eq!(parsed_noisy.layout, LayoutMode::Hud);
+
+        // Legacy theme names remain backward-compatible
+        assert_eq!(ThemePreset::from_str("default"), Some(ThemePreset::Macos));
+        assert_eq!(ThemePreset::from_str("ocean"), Some(ThemePreset::Nord));
 
         let escaped_table = "interval_ms = 1_500\n[\"a\\\"#b\"]\ninterval_ms = 500\n";
         let parsed_escaped = AppConfig::parse_toml(escaped_table);
@@ -479,7 +629,9 @@ mod tests {
 
         assert_eq!(step_interval_faster(1000), 500);
         assert_eq!(step_interval_faster(500), 500);
+        assert_eq!(step_interval_faster(250), 250);
         assert_eq!(step_interval_slower(1000), 2000);
         assert_eq!(step_interval_slower(5000), 5000);
+        assert_eq!(step_interval_slower(10_000), 10_000);
     }
 }
