@@ -2,7 +2,7 @@ pub mod layout;
 pub mod widgets;
 
 use crate::collect::process::send_signal_verified;
-use crate::config::{AppConfig, step_interval_faster, step_interval_slower};
+use crate::config::{AppConfig, LayoutMode, step_interval_faster, step_interval_slower};
 use crate::model::{CoreDomainSnapshot, HardwareDomainSnapshot, ProcessSnapshot, Reading};
 use crate::sampler::{HistorySeries, SamplerEngine};
 use crate::tui::layout::{PendingKill, ProcessSort, RenderContext, Tab, UiState, render_app};
@@ -126,6 +126,11 @@ fn run_loop(
     }
 }
 
+fn needs_process_scanner(ui: &UiState) -> bool {
+    ui.tab == Tab::Processes
+        || (ui.tab == Tab::Overview && ui.layout == LayoutMode::Hud && ui.hud_show_procs)
+}
+
 /// Returns `true` when the user requested quit.
 fn handle_key(
     code: KeyCode,
@@ -196,6 +201,7 @@ fn handle_key(
     }
 
     let prev_tab = ui.tab;
+    let prev_proc_needed = needs_process_scanner(ui);
     match code {
         KeyCode::Char('q') => return true,
         KeyCode::Char('?') => ui.show_help = true,
@@ -218,6 +224,14 @@ fn handle_key(
         KeyCode::Char('l') => {
             ui.layout = ui.layout.toggle();
             ui.set_status(format!("Overview layout: {}", ui.layout.label()));
+        }
+        KeyCode::Char('p') if ui.tab == Tab::Overview && ui.layout == LayoutMode::Hud => {
+            ui.hud_show_procs = !ui.hud_show_procs;
+            ui.set_status(if ui.hud_show_procs {
+                "HUD drawer: live Top Processes (p to hide)".into()
+            } else {
+                "HUD drawer: Peripherals & Health (0% idle proc CPU)".into()
+            });
         }
         KeyCode::Char('+') | KeyCode::Char('=') => {
             let cur = engine.interval.as_millis() as u64;
@@ -374,7 +388,10 @@ fn handle_key(
         ui.proc_select_first = false;
         ui.pending_kill = None;
         ui.kill_prompt_visible = false;
-        engine.set_process_active(ui.tab == Tab::Processes);
+    }
+    let curr_proc_needed = needs_process_scanner(ui);
+    if curr_proc_needed != prev_proc_needed {
+        engine.set_process_active(curr_proc_needed);
     }
 
     false

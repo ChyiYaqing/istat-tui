@@ -8,15 +8,16 @@ use crate::model::{
 use crate::sampler::HistorySeries;
 use crate::tui::widgets::{
     braille_area_lines, braille_mirror_lines, core_micro_bars, format_bytes, format_bytes_compact,
-    format_bytes_u128, format_rate, format_rate_compact, format_reading_state, kv_line, pct_bar,
-    pct_color_pal, reading_badge_span, segmented_bar_spans, single_bar_spans, sparkline_string,
-    temp_color, wifi_signal_bars,
+    format_bytes_u128, format_rate, format_rate_compact, format_reading_state, kv_line,
+    local_time_hhmm, pct_bar, pct_color_pal, reading_badge_span, segmented_bar_spans,
+    single_bar_spans, sparkline_string, temp_color, thin_segmented_bar_spans,
+    thin_single_bar_spans, wifi_signal_bars,
 };
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Cell, Clear, Paragraph, Row, Table};
+use ratatui::widgets::{Block, BorderType, Borders, Cell, Clear, Padding, Paragraph, Row, Table};
 use std::time::{Duration, Instant};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -117,6 +118,7 @@ pub struct UiState {
     pub temp_unit: TempUnit,
     pub theme: ThemePreset,
     pub layout: LayoutMode,
+    pub hud_show_procs: bool,
     pub cpu_warn_pct: u8,
     pub mem_warn_pct: u8,
     pub temp_warn_c: u8,
@@ -151,6 +153,7 @@ impl UiState {
             temp_unit: cfg.temp_unit,
             theme: cfg.theme,
             layout: cfg.layout,
+            hud_show_procs: false,
             cpu_warn_pct: cfg.cpu_warn_pct,
             mem_warn_pct: cfg.mem_warn_pct,
             temp_warn_c: cfg.temp_warn_c,
@@ -287,6 +290,9 @@ fn card_block<'a>(
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(border_color))
         .title_top(left_title.left_aligned());
+    if area.width >= 10 {
+        block = block.padding(Padding::horizontal(1));
+    }
 
     if let Some(rt) = right_title {
         let right_w = line_display_width(&rt);
@@ -407,22 +413,43 @@ fn is_hud_active(area: Rect, ctx: &RenderContext<'_>) -> bool {
         && area.height >= 24
 }
 
-fn push_mirror_axis(
+fn is_clean_active(area: Rect, ctx: &RenderContext<'_>) -> bool {
+    ctx.ui.tab == Tab::Overview
+        && ctx.ui.layout == LayoutMode::Clean
+        && area.width >= 100
+        && area.height >= 24
+}
+
+fn push_mirror_axis_dual(
     lines: &mut Vec<Line<'static>>,
-    label: &str,
+    up_label: &str,
+    up_color: Color,
+    lo_label: &str,
+    lo_color: Color,
     width: usize,
     pal: &ThemePalette,
 ) {
     if width < 6 {
         return;
     }
-    let tag = format!("──{label}");
-    let tag_w = tag.width();
-    let rem = width.saturating_sub(tag_w);
-    lines.push(Line::from(vec![
-        Span::styled(tag, Style::default().fg(pal.muted)),
-        Span::styled("─".repeat(rem), Style::default().fg(pal.border)),
-    ]));
+    let left_tag = format!("──{up_label}▲");
+    let right_tag = format!("▼{lo_label}──");
+    let used = left_tag.width() + right_tag.width();
+    if used + 2 <= width {
+        let mid = width - used;
+        lines.push(Line::from(vec![
+            Span::styled("──", Style::default().fg(pal.border)),
+            Span::styled(format!("{up_label}▲"), Style::default().fg(up_color)),
+            Span::styled("─".repeat(mid), Style::default().fg(pal.border)),
+            Span::styled(format!("▼{lo_label}"), Style::default().fg(lo_color)),
+            Span::styled("──", Style::default().fg(pal.border)),
+        ]));
+    } else {
+        lines.push(Line::from(Span::styled(
+            "─".repeat(width),
+            Style::default().fg(pal.border),
+        )));
+    }
 }
 
 // ============================================================================
@@ -433,6 +460,10 @@ fn render_header(frame: &mut Frame, area: Rect, ctx: &RenderContext<'_>) {
     let full = frame.area();
     if is_hud_active(full, ctx) {
         render_hud_menubar_header(frame, area, ctx);
+        return;
+    }
+    if is_clean_active(full, ctx) {
+        render_clean_header(frame, area, ctx);
         return;
     }
 
@@ -472,6 +503,7 @@ fn render_header(frame: &mut Frame, area: Rect, ctx: &RenderContext<'_>) {
         left_spans.push(Span::raw(" "));
     }
 
+    let clock = local_time_hhmm();
     let status_spans: Vec<Span<'static>> = if ctx.ui.paused {
         vec![Span::styled(
             " ● PAUSED ",
@@ -480,6 +512,18 @@ fn render_header(frame: &mut Frame, area: Rect, ctx: &RenderContext<'_>) {
                 .bg(pal.warn)
                 .add_modifier(Modifier::BOLD),
         )]
+    } else if !clock.is_empty() {
+        vec![
+            Span::styled(
+                "● ",
+                Style::default().fg(pal.ok).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                "LIVE ",
+                Style::default().fg(pal.text).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(format!("{clock} "), Style::default().fg(pal.muted)),
+        ]
     } else {
         vec![
             Span::styled(
@@ -524,6 +568,27 @@ fn render_header(frame: &mut Frame, area: Rect, ctx: &RenderContext<'_>) {
             break;
         }
     }
+    if chosen_right.is_none() {
+        // Fallback without clock if tight
+        let minimal_status: Vec<Span<'static>> = if ctx.ui.paused {
+            vec![Span::styled(
+                " ● PAUSED ",
+                Style::default()
+                    .fg(pal.tab_active_fg)
+                    .bg(pal.warn)
+                    .add_modifier(Modifier::BOLD),
+            )]
+        } else {
+            vec![
+                Span::styled("● ", Style::default().fg(pal.ok).add_modifier(Modifier::BOLD)),
+                Span::styled("LIVE ", Style::default().fg(pal.text).add_modifier(Modifier::BOLD)),
+            ]
+        };
+        let min_w: usize = minimal_status.iter().map(|s| s.content.width()).sum();
+        if min_w <= avail {
+            chosen_right = Some(minimal_status);
+        }
+    }
 
     let mut spans = left_spans;
     if let Some(right_spans) = chosen_right {
@@ -532,6 +597,75 @@ fn render_header(frame: &mut Frame, area: Rect, ctx: &RenderContext<'_>) {
         if pad > 0 {
             spans.push(Span::raw(" ".repeat(pad)));
         }
+        spans.extend(right_spans);
+    }
+
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+/// Style B (`Clean Instrument`) top bar: left host info, centered minimal tabs, right status dot.
+fn render_clean_header(frame: &mut Frame, area: Rect, ctx: &RenderContext<'_>) {
+    let pal = ctx.ui.theme.palette();
+    let total_w = area.width as usize;
+    let chip = short_chip_name(ctx);
+    let rate = format_interval_short(ctx.interval_ms);
+    let unit = ctx.ui.temp_unit.symbol();
+
+    let left_spans = vec![
+        Span::styled(
+            " istat",
+            Style::default().fg(pal.text).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(format!(" · {chip}"), Style::default().fg(pal.muted)),
+    ];
+    let left_w: usize = left_spans.iter().map(|s| s.content.width()).sum();
+
+    let mut center_spans = Vec::new();
+    let labels = ["Overview", "CPU/Mem", "Disks", "Net", "HW", "Procs"];
+    for (i, tab) in Tab::ALL.iter().enumerate() {
+        if i > 0 {
+            center_spans.push(Span::raw("  "));
+        }
+        if *tab == ctx.ui.tab {
+            center_spans.push(Span::styled(
+                format!("[{}]", labels[i]),
+                Style::default()
+                    .fg(pal.accent)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        } else {
+            center_spans.push(Span::styled(labels[i], Style::default().fg(pal.muted)));
+        }
+    }
+    let center_w: usize = center_spans.iter().map(|s| s.content.width()).sum();
+
+    let right_spans: Vec<Span<'static>> = if ctx.ui.paused {
+        vec![Span::styled(
+            "● PAUSED ",
+            Style::default().fg(pal.warn).add_modifier(Modifier::BOLD),
+        )]
+    } else {
+        vec![
+            Span::styled("● ", Style::default().fg(pal.ok).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                format!("LIVE {rate} {unit} "),
+                Style::default().fg(pal.muted),
+            ),
+        ]
+    };
+    let right_w: usize = right_spans.iter().map(|s| s.content.width()).sum();
+
+    let mut spans = left_spans;
+    if left_w + center_w + right_w + 4 <= total_w {
+        let free = total_w - left_w - center_w - right_w;
+        let pad_l = free / 2;
+        let pad_r = free - pad_l;
+        spans.push(Span::raw(" ".repeat(pad_l)));
+        spans.extend(center_spans);
+        spans.push(Span::raw(" ".repeat(pad_r)));
+        spans.extend(right_spans);
+    } else if left_w + right_w + 1 <= total_w {
+        spans.push(Span::raw(" ".repeat(total_w - left_w - right_w)));
         spans.extend(right_spans);
     }
 
@@ -793,16 +927,20 @@ fn render_footer(frame: &mut Frame, area: Rect, ctx: &RenderContext<'_>) {
             " 1-6 v ?:Help q:Quit".to_string()
         }
     } else if is_hud_active(full, ctx) {
-        if w >= 128 {
+        let p_lbl = if ctx.ui.hud_show_procs {
+            "p:HW"
+        } else {
+            "p:Procs"
+        };
+        if w >= 134 {
             format!(
-                " 1:HUD 2:CPU/Mem 3:Disks 4:Net 5:HW 6:Procs │ l:Cockpit · Space:Pause · +/-:Rate · u:{} · t:{} · W:Save · ?:Help · q:Quit",
+                " 1:HUD 2:CPU/Mem 3:Disks 4:Net 5:HW 6:Procs │ l:Cockpit · {p_lbl} · Space:Pause · +/-:Rate · u:{} · t:{} · W:Save · ?:Help · q:Quit",
                 ctx.ui.temp_unit.symbol(),
                 ctx.ui.theme.as_str()
             )
         } else {
             format!(
-                " 1:HUD 2:CPU 3:Dsk 4:Net 5:HW 6:Prc │ l:Cockpit · Space · +/- · u:{} · t:{} · W · ?:Help · q:Quit",
-                ctx.ui.temp_unit.symbol(),
+                " 1:HUD 2:CPU 3:Dsk 4:Net 5:HW 6:Prc │ l:Next · {p_lbl} · Space · +/- · t:{} · W · ?:Help · q:Quit",
                 ctx.ui.theme.as_str()
             )
         }
@@ -865,10 +1003,10 @@ fn render_help_overlay(frame: &mut Frame, area: Rect, ctx: &RenderContext<'_>) {
         )),
         Line::from("  1-6 / Tab / Shift+Tab   Switch dashboard tabs"),
         Line::from(format!(
-            "  l                       Toggle layout ({} <-> {})",
-            ctx.ui.layout.label(),
-            ctx.ui.layout.toggle().label()
+            "  l                       Cycle layout ({}: Cockpit/Clean/HUD)",
+            ctx.ui.layout.label()
         )),
+        Line::from("  p (HUD)                 Toggle on-demand Top Processes drawer"),
         Line::from("  j/k / Arrows / PgUp/Dn  Scroll detail panels (g: top)"),
         Line::from(""),
         Line::from(Span::styled(
@@ -961,6 +1099,7 @@ fn render_overview(frame: &mut Frame, area: Rect, ctx: &mut RenderContext<'_>) {
         ctx.ui.scroll = 0;
         match ctx.ui.layout {
             LayoutMode::Cockpit => render_overview_cockpit(frame, area, ctx),
+            LayoutMode::Clean => render_overview_clean(frame, area, ctx),
             LayoutMode::Hud => render_overview_hud(frame, area, ctx),
         }
     } else {
@@ -1004,6 +1143,676 @@ fn render_overview_cockpit(frame: &mut Frame, area: Rect, ctx: &RenderContext<'_
     render_power_card(frame, bot[1], ctx);
 }
 
+/// Style B: Clean Instrument (minimal 2x3 rounded cards with hairline progress bars & airy hierarchy).
+fn render_overview_clean(frame: &mut Frame, area: Rect, ctx: &RenderContext<'_>) {
+    let rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Ratio(1, 3),
+            Constraint::Ratio(1, 3),
+            Constraint::Ratio(1, 3),
+        ])
+        .split(area);
+
+    let top = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+        .split(rows[0]);
+    let mid = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+        .split(rows[1]);
+    let bot = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+        .split(rows[2]);
+
+    render_clean_cpu_card(frame, top[0], ctx);
+    render_clean_mem_card(frame, top[1], ctx);
+    render_clean_net_card(frame, mid[0], ctx);
+    render_clean_disk_card(frame, mid[1], ctx);
+    render_clean_thermal_card(frame, bot[0], ctx);
+    render_clean_gpu_power_card(frame, bot[1], ctx);
+}
+
+fn render_clean_cpu_card(frame: &mut Frame, area: Rect, ctx: &RenderContext<'_>) {
+    let pal = ctx.ui.theme.palette();
+    let cpu_alert = ctx
+        .core
+        .cpu
+        .value()
+        .is_some_and(|c| c.total_pct >= ctx.ui.cpu_warn_pct as f64);
+    let mut left_spans = vec![
+        Span::styled(
+            " CPU ",
+            Style::default()
+                .fg(if cpu_alert { pal.crit } else { pal.cpu })
+                .add_modifier(Modifier::BOLD),
+        ),
+        reading_badge_span(&ctx.core.cpu, &pal),
+    ];
+    if cpu_alert {
+        left_spans.push(Span::styled(
+            " [ALERT] ",
+            Style::default()
+                .fg(pal.tab_active_fg)
+                .bg(pal.crit)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+    let block = card_block(
+        area,
+        Line::from(left_spans),
+        None,
+        if cpu_alert { pal.crit } else { pal.border },
+    );
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let w = inner.width as usize;
+    let h = inner.height as usize;
+    let mut lines = Vec::new();
+    match ctx.core.cpu.value() {
+        Some(c) => {
+            let pct_col = if cpu_alert {
+                pal.crit
+            } else {
+                pct_color_pal(c.total_pct, &pal)
+            };
+            lines.push(Line::from(vec![
+                Span::styled(
+                    format!("{:>5.1}%", c.total_pct),
+                    Style::default().fg(pct_col).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    format!(
+                        "   usr {:4.1}  sys {:4.1}  load {:.2}",
+                        c.user_pct, c.system_pct, c.load_avg[0]
+                    ),
+                    Style::default().fg(pal.muted),
+                ),
+            ]));
+            if w > 0 {
+                lines.push(Line::from(thin_segmented_bar_spans(
+                    &[
+                        (c.user_pct, pal.cpu),
+                        ((c.system_pct + c.nice_pct).max(0.0), pal.cpu_sys),
+                    ],
+                    100.0,
+                    w,
+                    pal.track,
+                )));
+            }
+
+            let mut footer_spans = Vec::new();
+            let cl_text = ctx
+                .hw
+                .soc
+                .value()
+                .filter(|s| !s.clusters.is_empty())
+                .map(|s| {
+                    s.clusters
+                        .iter()
+                        .take(2)
+                        .map(|cl| {
+                            let short = cl.name.chars().next().unwrap_or('C');
+                            let freq = cl
+                                .active_freq_mhz
+                                .map(|m| format!("@{:.2}G", m / 1000.0))
+                                .unwrap_or_default();
+                            format!("{short} {:.0}%{freq}", cl.active_pct)
+                        })
+                        .collect::<Vec<_>>()
+                        .join("  ")
+                })
+                .unwrap_or_else(|| {
+                    format!(
+                        "{}P/{}L  load {:.2} {:.2}",
+                        c.topology.physical_cores,
+                        c.topology.logical_cores,
+                        c.load_avg[1],
+                        c.load_avg[2]
+                    )
+                });
+            let suffix = format!("  {cl_text}");
+            let bar_budget = w.saturating_sub(suffix.width()).clamp(4, 24);
+            footer_spans.extend(core_micro_bars(&c.cores, bar_budget, &pal));
+            footer_spans.push(Span::styled(
+                truncate_str(&suffix, w.saturating_sub(bar_budget)),
+                Style::default().fg(pal.muted),
+            ));
+
+            let chart_rows = h.saturating_sub(lines.len() + 1).min(3);
+            if chart_rows > 0 && w >= 4 {
+                for r in braille_area_lines(&ctx.history.cpu_pct, w, chart_rows, Some(100.0)) {
+                    lines.push(Line::from(Span::styled(r, Style::default().fg(pal.cpu))));
+                }
+            }
+            lines.push(Line::from(footer_spans));
+        }
+        None => {
+            lines.push(Line::from(Span::styled(
+                format!("Status: {}", format_reading_state(&ctx.core.cpu)),
+                Style::default().fg(pal.muted),
+            )));
+        }
+    }
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
+fn render_clean_mem_card(frame: &mut Frame, area: Rect, ctx: &RenderContext<'_>) {
+    let pal = ctx.ui.theme.palette();
+    let mem_alert = ctx
+        .core
+        .memory
+        .value()
+        .is_some_and(|m| m.used_pct() >= ctx.ui.mem_warn_pct as f64);
+    let mut left_spans = vec![
+        Span::styled(
+            " Memory ",
+            Style::default()
+                .fg(if mem_alert { pal.crit } else { pal.mem })
+                .add_modifier(Modifier::BOLD),
+        ),
+        reading_badge_span(&ctx.core.memory, &pal),
+    ];
+    if mem_alert {
+        left_spans.push(Span::styled(
+            " [ALERT] ",
+            Style::default()
+                .fg(pal.tab_active_fg)
+                .bg(pal.crit)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+    let block = card_block(
+        area,
+        Line::from(left_spans),
+        None,
+        if mem_alert { pal.crit } else { pal.border },
+    );
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let w = inner.width as usize;
+    let h = inner.height as usize;
+    let mut lines = Vec::new();
+    match ctx.core.memory.value() {
+        Some(m) => {
+            let pct = m.used_pct();
+            let pct_col = if mem_alert {
+                pal.crit
+            } else {
+                pct_color_pal(pct, &pal)
+            };
+            let p_col = pressure_dot_color(m.pressure, &pal);
+            let p_lbl = m.pressure.map(|p| p.label()).unwrap_or("--");
+            lines.push(Line::from(vec![
+                Span::styled(
+                    format!("{:>5.1}%", pct),
+                    Style::default().fg(pct_col).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    format!(
+                        "   {} / {}   ",
+                        format_bytes(m.used_bytes),
+                        format_bytes(m.total_bytes)
+                    ),
+                    Style::default().fg(pal.text),
+                ),
+                Span::styled("● ", Style::default().fg(p_col)),
+                Span::styled(p_lbl, Style::default().fg(pal.muted)),
+            ]));
+            if w > 0 {
+                lines.push(Line::from(thin_segmented_bar_spans(
+                    &[
+                        (m.app_bytes as f64, pal.mem),
+                        (m.wired_bytes as f64, pal.mem_wired),
+                        (m.compressed_bytes as f64, pal.mem_comp),
+                        (m.cached_files_bytes as f64, pal.mem_cached),
+                    ],
+                    m.total_bytes.max(1) as f64,
+                    w,
+                    pal.track,
+                )));
+            }
+            let chart_rows = h.saturating_sub(lines.len() + 1).min(3);
+            if chart_rows > 0 && w >= 4 {
+                for r in braille_area_lines(&ctx.history.mem_pct, w, chart_rows, Some(100.0)) {
+                    lines.push(Line::from(Span::styled(r, Style::default().fg(pal.mem))));
+                }
+            }
+            let meta = format!(
+                "App {} · Wired {} · Comp {} · Swap {}",
+                format_bytes_compact(m.app_bytes),
+                format_bytes_compact(m.wired_bytes),
+                format_bytes_compact(m.compressed_bytes),
+                format_opt_swap(m.swap_used_bytes, m.swap_total_bytes)
+            );
+            lines.push(Line::from(Span::styled(
+                truncate_str(&meta, w),
+                Style::default().fg(pal.muted),
+            )));
+        }
+        None => {
+            lines.push(Line::from(Span::styled(
+                format!("Status: {}", format_reading_state(&ctx.core.memory)),
+                Style::default().fg(pal.muted),
+            )));
+        }
+    }
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
+fn render_clean_net_card(frame: &mut Frame, area: Rect, ctx: &RenderContext<'_>) {
+    let pal = ctx.ui.theme.palette();
+    let block = card_block(
+        area,
+        Line::from(vec![
+            Span::styled(
+                " Network ",
+                Style::default().fg(pal.net).add_modifier(Modifier::BOLD),
+            ),
+            reading_badge_span(&ctx.core.network, &pal),
+        ]),
+        None,
+        pal.border,
+    );
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let w = inner.width as usize;
+    let h = inner.height as usize;
+    let mut lines = Vec::new();
+    match ctx.core.network.value() {
+        Some(n) => {
+            let iface = n.primary_interface.as_deref().unwrap_or("en*");
+            lines.push(Line::from(vec![
+                Span::styled(
+                    format!("↓ {}   ", format_rate(n.physical_rx_bytes_per_sec)),
+                    Style::default().fg(pal.net).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    format!("↑ {}   ", format_rate(n.physical_tx_bytes_per_sec)),
+                    Style::default().fg(pal.net_tx).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(iface.to_string(), Style::default().fg(pal.muted)),
+            ]));
+
+            let avail = h.saturating_sub(2);
+            if w >= 6 && avail >= 3 {
+                let graph_rows = avail - 1;
+                let up_r = ((graph_rows + 1) / 2).min(2);
+                let lo_r = (graph_rows - up_r).min(2);
+                let (up, lo) = braille_mirror_lines(
+                    &ctx.history.net_rx_bps,
+                    &ctx.history.net_tx_bps,
+                    w,
+                    up_r,
+                    lo_r,
+                    None,
+                );
+                for r in up {
+                    lines.push(Line::from(Span::styled(r, Style::default().fg(pal.net))));
+                }
+                push_mirror_axis_dual(&mut lines, "RX", pal.net, "TX", pal.net_tx, w, &pal);
+                for r in lo {
+                    lines.push(Line::from(Span::styled(r, Style::default().fg(pal.net_tx))));
+                }
+            } else if w >= 6 && avail >= 2 {
+                let (up, lo) = braille_mirror_lines(
+                    &ctx.history.net_rx_bps,
+                    &ctx.history.net_tx_bps,
+                    w,
+                    1,
+                    1,
+                    None,
+                );
+                for r in up {
+                    lines.push(Line::from(Span::styled(r, Style::default().fg(pal.net))));
+                }
+                for r in lo {
+                    lines.push(Line::from(Span::styled(r, Style::default().fg(pal.net_tx))));
+                }
+            }
+
+            let mut foot = Vec::new();
+            let route = match (&n.primary_ipv4, &n.default_gateway) {
+                (Some(ip), Some(gw)) => format!("{ip} → {gw}"),
+                (Some(ip), None) => ip.clone(),
+                _ => "No active IPv4".into(),
+            };
+            foot.push(Span::styled(route, Style::default().fg(pal.muted)));
+            if let Some(wifi) = ctx.hw.wifi.value().filter(|wf| wf.associated) {
+                foot.push(Span::styled(" · ", Style::default().fg(pal.border)));
+                foot.extend(wifi_signal_bars(wifi.rssi_dbm, &pal));
+                if let Some(rssi) = wifi.rssi_dbm {
+                    foot.push(Span::styled(format!(" {rssi}dBm"), Style::default().fg(pal.muted)));
+                }
+            }
+            lines.push(Line::from(foot));
+        }
+        None => {
+            lines.push(Line::from(Span::styled(
+                format!("Status: {}", format_reading_state(&ctx.core.network)),
+                Style::default().fg(pal.muted),
+            )));
+        }
+    }
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
+fn render_clean_disk_card(frame: &mut Frame, area: Rect, ctx: &RenderContext<'_>) {
+    let pal = ctx.ui.theme.palette();
+    let block = card_block(
+        area,
+        Line::from(vec![
+            Span::styled(
+                " Disk I/O ",
+                Style::default().fg(pal.disk).add_modifier(Modifier::BOLD),
+            ),
+            reading_badge_span(&ctx.core.disks, &pal),
+        ]),
+        None,
+        pal.border,
+    );
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let w = inner.width as usize;
+    let h = inner.height as usize;
+    let mut lines = Vec::new();
+    match ctx.core.disks.value() {
+        Some(d) => {
+            let phys = d.devices.iter().filter(|dev| !dev.is_virtual).count();
+            lines.push(Line::from(vec![
+                Span::styled(
+                    format!("R {}   ", format_rate(d.total_read_bytes_per_sec)),
+                    Style::default()
+                        .fg(pal.disk_read)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    format!("W {}   ", format_rate(d.total_write_bytes_per_sec)),
+                    Style::default()
+                        .fg(pal.disk_write)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(format!("Physical ({phys})"), Style::default().fg(pal.muted)),
+            ]));
+
+            let avail = h.saturating_sub(2);
+            if w >= 6 && avail >= 3 {
+                let graph_rows = avail - 1;
+                let up_r = ((graph_rows + 1) / 2).min(2);
+                let lo_r = (graph_rows - up_r).min(2);
+                let (up, lo) = braille_mirror_lines(
+                    &ctx.history.disk_read_bps,
+                    &ctx.history.disk_write_bps,
+                    w,
+                    up_r,
+                    lo_r,
+                    None,
+                );
+                for r in up {
+                    lines.push(Line::from(Span::styled(r, Style::default().fg(pal.disk_read))));
+                }
+                push_mirror_axis_dual(&mut lines, "R", pal.disk_read, "W", pal.disk_write, w, &pal);
+                for r in lo {
+                    lines.push(Line::from(Span::styled(r, Style::default().fg(pal.disk_write))));
+                }
+            } else if w >= 6 && avail >= 2 {
+                let (up, lo) = braille_mirror_lines(
+                    &ctx.history.disk_read_bps,
+                    &ctx.history.disk_write_bps,
+                    w,
+                    1,
+                    1,
+                    None,
+                );
+                for r in up {
+                    lines.push(Line::from(Span::styled(r, Style::default().fg(pal.disk_read))));
+                }
+                for r in lo {
+                    lines.push(Line::from(Span::styled(r, Style::default().fg(pal.disk_write))));
+                }
+            }
+
+            if let Some(v) = d.volumes.first() {
+                let pct = v.used_pct();
+                let smart_s = ctx
+                    .smart
+                    .and_then(|r| r.value())
+                    .and_then(|s| s.devices.iter().find_map(|dev| dev.health.as_ref()))
+                    .and_then(|h| h.temperature_c)
+                    .map(|t| format!(" · SMART {}", ctx.ui.temp_unit.format_temp(t)))
+                    .unwrap_or_default();
+                let mount = truncate_str(&v.mount_point, 6);
+                let tail = format!(" {:>3.0}%{smart_s}", pct);
+                let bar_w = w.saturating_sub(mount.width() + tail.width() + 1).min(20);
+                let mut foot = vec![Span::styled(format!("{mount} "), Style::default().fg(pal.text))];
+                if bar_w >= 2 {
+                    foot.extend(thin_single_bar_spans(pct / 100.0, bar_w, pal.disk, pal.track));
+                }
+                foot.push(Span::styled(tail, Style::default().fg(pal.muted)));
+                lines.push(Line::from(foot));
+            }
+        }
+        None => {
+            lines.push(Line::from(Span::styled(
+                format!("Status: {}", format_reading_state(&ctx.core.disks)),
+                Style::default().fg(pal.muted),
+            )));
+        }
+    }
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
+fn render_clean_thermal_card(frame: &mut Frame, area: Rect, ctx: &RenderContext<'_>) {
+    let pal = ctx.ui.theme.palette();
+    let temp_alert = ctx.hw.hardware.value().is_some_and(|h| {
+        h.temperatures
+            .iter()
+            .any(|t| t.value.is_finite() && t.value >= ctx.ui.temp_warn_c as f64)
+    });
+    let mut left_spans = vec![
+        Span::styled(
+            " Thermal & Fans ",
+            Style::default()
+                .fg(if temp_alert { pal.crit } else { pal.thermal })
+                .add_modifier(Modifier::BOLD),
+        ),
+        reading_badge_span(&ctx.hw.hardware, &pal),
+    ];
+    if temp_alert {
+        left_spans.push(Span::styled(
+            " [HOT] ",
+            Style::default()
+                .fg(pal.tab_active_fg)
+                .bg(pal.crit)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+    let block = card_block(
+        area,
+        Line::from(left_spans),
+        None,
+        if temp_alert { pal.crit } else { pal.border },
+    );
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let w = inner.width as usize;
+    let mut lines = Vec::new();
+    match ctx.hw.hardware.value() {
+        Some(h) => {
+            let peak_opt = overall_peak_temp(ctx);
+            let peak_s = peak_opt
+                .map(|t| format!("{} Peak", ctx.ui.temp_unit.format_temp(t)))
+                .unwrap_or_else(|| "Temp --".into());
+            let peak_col = peak_opt
+                .map(|t| temp_color(t, ctx.ui.temp_warn_c, &pal))
+                .unwrap_or(pal.muted);
+            let fan_s = match &h.fan_status {
+                FanStatus::Fanless { .. } => "Fanless".to_string(),
+                FanStatus::Fans { fans } => fans
+                    .iter()
+                    .take(2)
+                    .map(|f| {
+                        let c = f
+                            .current_rpm
+                            .filter(|v| v.is_finite())
+                            .map(|r| format!("{r:.0}"))
+                            .unwrap_or_else(|| "--".into());
+                        let m = f
+                            .max_rpm
+                            .filter(|v| v.is_finite() && *v > 0.0)
+                            .map(|r| format!("/{r:.0}"))
+                            .unwrap_or_default();
+                        format!("Fan{} {c}{m} RPM", f.index)
+                    })
+                    .collect::<Vec<_>>()
+                    .join("  "),
+                FanStatus::Unavailable { .. } => "Fans --".into(),
+            };
+            lines.push(Line::from(vec![
+                Span::styled(
+                    format!("{peak_s}   "),
+                    Style::default().fg(peak_col).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(fan_s, Style::default().fg(pal.muted)),
+            ]));
+
+            let mut groups = Vec::new();
+            for (grp, short) in [
+                (ThermalGroup::Cpu, "CPU"),
+                (ThermalGroup::Gpu, "GPU"),
+                (ThermalGroup::Storage, "SSD"),
+                (ThermalGroup::Battery, "BAT"),
+            ] {
+                if let Some(t) = peak_temp_for_group(&h.temperatures, grp) {
+                    groups.push(format!("{short} {}", ctx.ui.temp_unit.format_temp(t)));
+                }
+            }
+            if !groups.is_empty() {
+                lines.push(Line::from(Span::styled(
+                    truncate_str(&groups.join("   "), w),
+                    Style::default().fg(pal.text),
+                )));
+            }
+            if let Some(peak) = peak_opt {
+                if w > 0 {
+                    lines.push(Line::from(thin_single_bar_spans(
+                        (peak / 100.0).clamp(0.0, 1.0),
+                        w,
+                        peak_col,
+                        pal.track,
+                    )));
+                }
+            }
+        }
+        None => {
+            lines.push(Line::from(Span::styled(
+                format!("Status: {}", format_reading_state(&ctx.hw.hardware)),
+                Style::default().fg(pal.muted),
+            )));
+        }
+    }
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
+fn render_clean_gpu_power_card(frame: &mut Frame, area: Rect, ctx: &RenderContext<'_>) {
+    let pal = ctx.ui.theme.palette();
+    let block = card_block(
+        area,
+        Line::from(vec![
+            Span::styled(
+                " GPU & Power ",
+                Style::default().fg(pal.power).add_modifier(Modifier::BOLD),
+            ),
+            reading_badge_span(&ctx.hw.power, &pal),
+        ]),
+        None,
+        pal.border,
+    );
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let w = inner.width as usize;
+    let mut lines = Vec::new();
+
+    if let Some(dev) = ctx.hw.gpu.value().and_then(|g| g.devices.first()) {
+        let util_s = dev
+            .device_util_pct
+            .filter(|u| u.is_finite())
+            .map(|u| format!("{u:.0}%"))
+            .unwrap_or_else(|| "--%".into());
+        let freq_s = ctx
+            .hw
+            .soc
+            .value()
+            .and_then(|s| s.gpu_active_freq_mhz)
+            .map(|m| format!(" @{m:.0}MHz"))
+            .unwrap_or_default();
+        let sys_in = headline_power_watts(ctx)
+            .map(|wt| format!("   Sys {wt:.2}W"))
+            .unwrap_or_default();
+        lines.push(Line::from(vec![
+            Span::styled(
+                format!("{util_s} "),
+                Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                truncate_str(&format!("{}{freq_s}{sys_in}", dev.name), w.saturating_sub(6)),
+                Style::default().fg(pal.text),
+            ),
+        ]));
+        if let Some(u) = dev.device_util_pct.filter(|u| u.is_finite()) {
+            if w > 0 {
+                lines.push(Line::from(thin_single_bar_spans(
+                    (u / 100.0).clamp(0.0, 1.0),
+                    w,
+                    pal.accent,
+                    pal.track,
+                )));
+            }
+        }
+    }
+
+    let mut row3_parts = Vec::new();
+    if let Some(p) = ctx.hw.power.value() {
+        if p.has_internal_battery {
+            let pct = p
+                .charge_pct
+                .filter(|v| v.is_finite())
+                .map(|v| format!("{v:.0}%"))
+                .unwrap_or_else(|| "--%".into());
+            row3_parts.push(format!("{} {pct} ({})", p.power_source.label(), battery_status_label(p)));
+        } else {
+            row3_parts.push(p.power_source.label().to_string());
+        }
+    }
+    if let Some(bt) = ctx.hw.bluetooth.value() {
+        for d in bt.devices.iter().take(2) {
+            row3_parts.push(format!("{} {}", truncate_str(&d.name, 14), d.format_battery_summary()));
+        }
+    }
+    if !row3_parts.is_empty() {
+        lines.push(Line::from(Span::styled(
+            truncate_str(&row3_parts.join(" · "), w),
+            Style::default().fg(pal.muted),
+        )));
+    }
+    if lines.is_empty() {
+        lines.push(Line::from(Span::styled(
+            format!("Status: {}", format_reading_state(&ctx.hw.power)),
+            Style::default().fg(pal.muted),
+        )));
+    }
+
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
 /// Style C: iStat Menus HUD (left 56% high-res oscilloscopes, right 44% vertical hardware drawer).
 fn render_overview_hud(frame: &mut Frame, area: Rect, ctx: &RenderContext<'_>) {
     let cols = Layout::default()
@@ -1035,7 +1844,11 @@ fn render_overview_hud(frame: &mut Frame, area: Rect, ctx: &RenderContext<'_>) {
 
     render_hud_hw_thermal_drawer(frame, right[0], ctx);
     render_hud_storage_net_drawer(frame, right[1], ctx);
-    render_hud_peripherals_drawer(frame, right[2], ctx);
+    if ctx.ui.hud_show_procs {
+        render_hud_top_procs_drawer(frame, right[2], ctx);
+    } else {
+        render_hud_peripherals_drawer(frame, right[2], ctx);
+    }
 }
 
 fn build_compact_overview_lines(ctx: &RenderContext<'_>) -> Vec<Line<'static>> {
@@ -1541,6 +2354,19 @@ fn render_mem_card(frame: &mut Frame, area: Rect, ctx: &RenderContext<'_>, hud_m
                         Style::default().fg(pal.muted),
                     ),
                 ]));
+                if h >= 6 {
+                    let p_col = pressure_dot_color(m.pressure, &pal);
+                    let p_lbl = m.pressure.map(|p| p.label()).unwrap_or("--");
+                    footer_rows.push(Line::from(vec![
+                        Span::styled("Pressure ", Style::default().fg(pal.muted)),
+                        Span::styled("● ", Style::default().fg(p_col)),
+                        Span::styled(format!("{p_lbl} "), Style::default().fg(pal.text)),
+                        Span::styled(
+                            format!("· SwapIn {} Out {}", m.swapins_total, m.swapouts_total),
+                            Style::default().fg(pal.muted),
+                        ),
+                    ]));
+                }
             }
 
             let used_rows = lines.len() + footer_rows.len();
@@ -1666,7 +2492,7 @@ fn render_net_card(frame: &mut Frame, area: Rect, ctx: &RenderContext<'_>) {
                     lines.push(Line::from(Span::styled(r, Style::default().fg(pal.net))));
                 }
                 if show_axis {
-                    push_mirror_axis(&mut lines, "RX/TX", w, &pal);
+                    push_mirror_axis_dual(&mut lines, "RX", pal.net, "TX", pal.net_tx, w, &pal);
                 }
                 for r in lo_lines {
                     lines.push(Line::from(Span::styled(r, Style::default().fg(pal.net_tx))));
@@ -1760,7 +2586,7 @@ fn render_hud_net_oscilloscope(frame: &mut Frame, area: Rect, ctx: &RenderContex
                 for r in up_lines {
                     lines.push(Line::from(Span::styled(r, Style::default().fg(pal.net))));
                 }
-                push_mirror_axis(&mut lines, "RX/TX", w, &pal);
+                push_mirror_axis_dual(&mut lines, "RX", pal.net, "TX", pal.net_tx, w, &pal);
                 for r in lo_lines {
                     lines.push(Line::from(Span::styled(r, Style::default().fg(pal.net_tx))));
                 }
@@ -1850,7 +2676,7 @@ fn render_disk_card(frame: &mut Frame, area: Rect, ctx: &RenderContext<'_>) {
                 for r in up_lines {
                     lines.push(Line::from(Span::styled(r, Style::default().fg(pal.disk_read))));
                 }
-                push_mirror_axis(&mut lines, "R/W", w, &pal);
+                push_mirror_axis_dual(&mut lines, "R", pal.disk_read, "W", pal.disk_write, w, &pal);
                 for r in lo_lines {
                     lines.push(Line::from(Span::styled(r, Style::default().fg(pal.disk_write))));
                 }
@@ -1987,8 +2813,10 @@ fn render_thermal_card(frame: &mut Frame, area: Rect, ctx: &RenderContext<'_>) {
         Some(h) => {
             let w = inner.width as usize;
             let max_rows = inner.height as usize;
+            // Shared bar width across every thermal & fan row so right-hand values align vertically
+            let aligned_bar_w = w.saturating_sub(20).min(22);
 
-            let fan_rows = build_fan_gauge_lines(&h.fan_status, w, &pal, 2);
+            let fan_rows = build_fan_gauge_lines(&h.fan_status, w, aligned_bar_w, &pal, 2);
             let temp_budget = max_rows.saturating_sub(fan_rows.len());
 
             let mut temp_rows = Vec::new();
@@ -2003,7 +2831,7 @@ fn render_thermal_card(frame: &mut Frame, area: Rect, ctx: &RenderContext<'_>) {
                     break;
                 }
                 if let Some(peak) = peak_temp_for_group(&h.temperatures, grp) {
-                    temp_rows.push(thermal_gauge_line(short, peak, w, ctx, &pal));
+                    temp_rows.push(thermal_gauge_line(short, peak, aligned_bar_w, ctx, &pal));
                 }
             }
             if temp_rows.is_empty() && temp_budget > 0 {
@@ -2029,12 +2857,11 @@ fn render_thermal_card(frame: &mut Frame, area: Rect, ctx: &RenderContext<'_>) {
 fn thermal_gauge_line(
     label: &str,
     celsius: f64,
-    width: usize,
+    bar_w: usize,
     ctx: &RenderContext<'_>,
     pal: &ThemePalette,
 ) -> Line<'static> {
-    let val_str = format!(" {:>6}", ctx.ui.temp_unit.format_temp(celsius));
-    let bar_w = width.saturating_sub(label.width() + val_str.width() + 1).min(26);
+    let val_str = format!("  {:>6}", ctx.ui.temp_unit.format_temp(celsius));
     let col = temp_color(celsius, ctx.ui.temp_warn_c, pal);
     let mut spans = vec![Span::styled(
         format!("{label} "),
@@ -2058,6 +2885,7 @@ fn thermal_gauge_line(
 fn build_fan_gauge_lines(
     fan_status: &FanStatus,
     width: usize,
+    aligned_bar_w: usize,
     pal: &ThemePalette,
     max_fans: usize,
 ) -> Vec<Line<'static>> {
@@ -2083,10 +2911,10 @@ fn build_fan_gauge_lines(
                     .map(|v| format!("{v:.0}"))
                     .unwrap_or_else(|| "--".into());
                 let tail = match max {
-                    Some(m) => format!(" {cur_s}/{m:.0} RPM"),
-                    None => format!(" {cur_s} RPM"),
+                    Some(m) => format!("  {cur_s}/{m:.0} RPM"),
+                    None => format!("  {cur_s} RPM"),
                 };
-                let bar_w = width.saturating_sub(lbl.width() + tail.width()).min(22);
+                let bar_w = aligned_bar_w.min(width.saturating_sub(lbl.width() + tail.width()));
                 let ratio = match (cur_opt, max) {
                     (Some(cur), Some(m)) => (cur / m).clamp(0.0, 1.0),
                     _ => 0.0,
@@ -2387,8 +3215,9 @@ fn render_hud_hw_thermal_drawer(frame: &mut Frame, area: Rect, ctx: &RenderConte
         }
     }
 
-    // Thermal groups + Fans
+    // Thermal groups + Fans (aligned bars)
     if let Some(h) = ctx.hw.hardware.value() {
+        let aligned_bar_w = w.saturating_sub(19).min(18);
         for (grp, short) in [
             (ThermalGroup::Cpu, "CPU "),
             (ThermalGroup::Gpu, "GPU "),
@@ -2399,10 +3228,10 @@ fn render_hud_hw_thermal_drawer(frame: &mut Frame, area: Rect, ctx: &RenderConte
                 break;
             }
             if let Some(peak) = peak_temp_for_group(&h.temperatures, grp) {
-                lines.push(thermal_gauge_line(short, peak, w, ctx, &pal));
+                lines.push(thermal_gauge_line(short, peak, aligned_bar_w, ctx, &pal));
             }
         }
-        for fl in build_fan_gauge_lines(&h.fan_status, w, &pal, 1) {
+        for fl in build_fan_gauge_lines(&h.fan_status, w, aligned_bar_w, &pal, 1) {
             if lines.len() < max_rows {
                 lines.push(fl);
             }
@@ -2612,9 +3441,82 @@ fn render_hud_peripherals_drawer(frame: &mut Frame, area: Rect, ctx: &RenderCont
     }
     if lines.len() < max_rows {
         lines.push(Line::from(Span::styled(
-            truncate_str("Procs · press 6 for on-demand tree/kill (0% idle CPU)", w),
+            truncate_str("Procs · p: Top Procs here · 6: full (0% idle CPU)", w),
             Style::default().fg(pal.muted),
         )));
+    }
+
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
+fn render_hud_top_procs_drawer(frame: &mut Frame, area: Rect, ctx: &RenderContext<'_>) {
+    let pal = ctx.ui.theme.palette();
+    let left_title = Line::from(vec![
+        Span::styled(
+            " Top Processes ",
+            Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
+        ),
+        reading_badge_span(ctx.procs, &pal),
+    ]);
+    let right_title = Some(Line::from(Span::styled(
+        " p:hide · 6:full ",
+        Style::default().fg(pal.muted),
+    )));
+    let block = card_block(area, left_title, right_title, pal.border);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let w = inner.width as usize;
+    let max_rows = inner.height as usize;
+    let mut lines = Vec::new();
+
+    match ctx.procs.value() {
+        Some(snap) => {
+            let mut list: Vec<_> = snap.processes.iter().collect();
+            list.sort_by(|a, b| {
+                b.cpu_pct
+                    .unwrap_or(-1.0)
+                    .total_cmp(&a.cpu_pct.unwrap_or(-1.0))
+                    .then_with(|| b.rss_bytes.cmp(&a.rss_bytes))
+            });
+            // Columns: PID (6) + " " + NAME (flex) + " " + CPU% (6) + " " + RSS (7)
+            let name_w = w.saturating_sub(22).clamp(6, 22);
+            for p in list.into_iter().take(max_rows) {
+                let cpu_s = p
+                    .cpu_pct
+                    .map(|c| format!("{c:>5.1}%"))
+                    .unwrap_or_else(|| "   --%".into());
+                let cpu_col = p
+                    .cpu_pct
+                    .map(|c| pct_color_pal(c, &pal))
+                    .unwrap_or(pal.muted);
+                let rss_s = format!("{:>7}", format_bytes_compact(p.rss_bytes));
+                lines.push(Line::from(vec![
+                    Span::styled(format!("{:>6} ", p.pid), Style::default().fg(pal.muted)),
+                    Span::styled(
+                        format!("{} ", pad_to_cols(&p.name, name_w)),
+                        Style::default().fg(pal.text),
+                    ),
+                    Span::styled(cpu_s, Style::default().fg(cpu_col)),
+                    Span::styled(format!(" {rss_s}"), Style::default().fg(pal.muted)),
+                ]));
+            }
+            if lines.is_empty() {
+                lines.push(Line::from(Span::styled(
+                    "No processes captured",
+                    Style::default().fg(pal.muted),
+                )));
+            }
+        }
+        None => {
+            lines.push(Line::from(Span::styled(
+                format!(
+                    "Scanning processes ({}) — press p to hide",
+                    format_reading_state(ctx.procs)
+                ),
+                Style::default().fg(pal.muted),
+            )));
+        }
     }
 
     frame.render_widget(Paragraph::new(lines), inner);
@@ -3040,7 +3942,7 @@ fn render_network(frame: &mut Frame, area: Rect, ctx: &mut RenderContext<'_>) {
                 for row in up_rows {
                     lines.push(Line::from(Span::styled(row, Style::default().fg(pal.net))));
                 }
-                push_mirror_axis(&mut lines, "RX/TX", chart_w, &pal);
+                push_mirror_axis_dual(&mut lines, "RX", pal.net, "TX", pal.net_tx, chart_w, &pal);
                 for row in lo_rows {
                     lines.push(Line::from(Span::styled(row, Style::default().fg(pal.net_tx))));
                 }
@@ -3845,7 +4747,7 @@ mod tests {
         let procs = Reading::WarmingUp;
         let history = HistorySeries::new();
 
-        for layout in [LayoutMode::Cockpit, LayoutMode::Hud] {
+        for layout in [LayoutMode::Cockpit, LayoutMode::Clean, LayoutMode::Hud] {
             for theme in [
                 ThemePreset::Macos,
                 ThemePreset::Nord,
@@ -3896,7 +4798,7 @@ mod tests {
                     }
                     if w >= 100 && h >= 24 {
                         match layout {
-                            LayoutMode::Cockpit => {
+                            LayoutMode::Cockpit | LayoutMode::Clean => {
                                 assert!(all_text.contains("Thermal & Fans"));
                                 assert!(all_text.contains("Disk I/O"));
                             }
@@ -3909,6 +4811,35 @@ mod tests {
                 }
             }
         }
+
+        // Verify HUD on-demand Top Processes drawer renders cleanly when toggled on
+        let mut cfg = AppConfig::default();
+        cfg.layout = LayoutMode::Hud;
+        let mut ui = UiState::from_config(&cfg);
+        ui.hud_show_procs = true;
+        let mut terminal = Terminal::new(TestBackend::new(104, 30)).unwrap();
+        let mut ctx = RenderContext {
+            host_arch: "arm64",
+            os_version: "macOS 27.2.1",
+            interval_ms: 1000,
+            core: &core,
+            hw: &hw,
+            procs: &procs,
+            smart: None,
+            smart_in_flight: false,
+            history: &history,
+            ui: &mut ui,
+        };
+        terminal.draw(|f| render_app(f, &mut ctx)).unwrap();
+        let buf = terminal.backend().buffer();
+        let mut text = String::new();
+        for y in 0..30 {
+            for x in 0..104 {
+                text.push_str(buf[(x, y)].symbol());
+            }
+        }
+        assert!(text.contains("Top Processes"));
+        assert!(text.contains("p:hide"));
     }
 
     #[test]
@@ -3943,7 +4874,8 @@ mod tests {
             text.push('\n');
         }
         assert!(text.contains("Themes: macos · nord · amber · tokyo · mono"));
-        assert!(text.contains("Toggle layout"));
+        assert!(text.contains("Cycle layout"));
+        assert!(text.contains("Toggle on-demand Top Processes"));
     }
 
     #[test]

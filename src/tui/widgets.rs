@@ -291,35 +291,88 @@ fn render_braille_fill(
         .collect()
 }
 
-/// Renders a proportional multi-segment bar (`█` filled segments + `░` track) whose total
-/// character width is guaranteed to equal `width` exactly.
+/// Renders a proportional multi-segment bar whose total character width is guaranteed to equal
+/// `width` exactly. Each segment gets its own distinct shading glyph (`█`, `▓`, `▒`) + color,
+/// with `░` for the remaining track, so segments stay visually distinct even in monochrome mode.
 pub fn segmented_bar_spans(
     segments: &[(f64, Color)],
     total: f64,
     width: usize,
     track_color: Color,
 ) -> Vec<Span<'static>> {
+    const GLYPHS: [char; 4] = ['█', '▓', '▒', '▒'];
+    let styled: Vec<(f64, Color, char)> = segments
+        .iter()
+        .enumerate()
+        .map(|(i, &(v, c))| (v, c, GLYPHS[i.min(GLYPHS.len() - 1)]))
+        .collect();
+    segmented_bar_styled(&styled, total, width, '░', track_color, false)
+}
+
+/// Hairline multi-segment bar (`━╸╍┈─`) for Style B (`Clean Instrument`) layout.
+/// Guaranteed total character width == `width`.
+pub fn thin_segmented_bar_spans(
+    segments: &[(f64, Color)],
+    total: f64,
+    width: usize,
+    track_color: Color,
+) -> Vec<Span<'static>> {
+    const GLYPHS: [char; 4] = ['━', '╍', '┈', '┈'];
+    let styled: Vec<(f64, Color, char)> = segments
+        .iter()
+        .enumerate()
+        .map(|(i, &(v, c))| (v, c, GLYPHS[i.min(GLYPHS.len() - 1)]))
+        .collect();
+    segmented_bar_styled(&styled, total, width, '─', track_color, true)
+}
+
+/// Convenience wrapper for a single-metric hairline gauge bar (`━╸───`) for Style B.
+pub fn thin_single_bar_spans(
+    ratio: f64,
+    width: usize,
+    fill_color: Color,
+    track_color: Color,
+) -> Vec<Span<'static>> {
+    let clamped = if ratio.is_finite() {
+        ratio.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    thin_segmented_bar_spans(&[(clamped, fill_color)], 1.0, width, track_color)
+}
+
+fn segmented_bar_styled(
+    segments: &[(f64, Color, char)],
+    total: f64,
+    width: usize,
+    track_char: char,
+    track_color: Color,
+    cap_first_with_half: bool,
+) -> Vec<Span<'static>> {
     if width == 0 {
         return Vec::new();
     }
-    let clean: Vec<(f64, Color)> = segments
+    let clean: Vec<(f64, Color, char)> = segments
         .iter()
-        .map(|&(v, c)| (if v.is_finite() && v > 0.0 { v } else { 0.0 }, c))
+        .map(|&(v, c, g)| (if v.is_finite() && v > 0.0 { v } else { 0.0 }, c, g))
         .collect();
-    let sum: f64 = clean.iter().map(|(v, _)| *v).sum();
+    let sum: f64 = clean.iter().map(|(v, _, _)| *v).sum();
     let denom = if total.is_finite() && total > 0.0 {
         total.max(sum)
     } else if sum > 0.0 {
         sum
     } else {
-        return vec![Span::styled("░".repeat(width), Style::default().fg(track_color))];
+        return vec![Span::styled(
+            track_char.to_string().repeat(width),
+            Style::default().fg(track_color),
+        )];
     };
 
     let mut spans = Vec::with_capacity(clean.len() + 1);
     let mut cum_val = 0.0_f64;
     let mut prev_col = 0usize;
 
-    for (val, color) in clean {
+    for (idx, (val, color, glyph)) in clean.into_iter().enumerate() {
         if val <= 0.0 {
             continue;
         }
@@ -328,14 +381,22 @@ pub fn segmented_bar_spans(
         let next_col = next_col.min(width);
         let seg_w = next_col.saturating_sub(prev_col);
         if seg_w > 0 {
-            spans.push(Span::styled("█".repeat(seg_w), Style::default().fg(color)));
+            let text = if cap_first_with_half && idx == 0 && seg_w >= 2 && next_col < width {
+                format!("{}╸", glyph.to_string().repeat(seg_w - 1))
+            } else {
+                glyph.to_string().repeat(seg_w)
+            };
+            spans.push(Span::styled(text, Style::default().fg(color)));
             prev_col = next_col;
         }
     }
 
     let rem = width.saturating_sub(prev_col);
     if rem > 0 {
-        spans.push(Span::styled("░".repeat(rem), Style::default().fg(track_color)));
+        spans.push(Span::styled(
+            track_char.to_string().repeat(rem),
+            Style::default().fg(track_color),
+        ));
     }
     spans
 }
@@ -352,7 +413,19 @@ pub fn single_bar_spans(
     } else {
         0.0
     };
-    segmented_bar_spans(&[(clamped, fill_color)], 1.0, width, track_color)
+    segmented_bar_styled(&[(clamped, fill_color, '█')], 1.0, width, '░', track_color, false)
+}
+
+/// Current local wall-clock time formatted as `HH:MM` using thread-safe `localtime_r`.
+pub fn local_time_hhmm() -> String {
+    unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&now, &mut tm).is_null() {
+            return String::new();
+        }
+        format!("{:02}:{:02}", tm.tm_hour, tm.tm_min)
+    }
 }
 
 /// Renders a 1-row logical core micro-bar array (`▁▂▃▄▅▆▇█`), aggregating into `max_cols`
@@ -542,6 +615,20 @@ mod tests {
         let over = segmented_bar_spans(&[(80.0, pal.cpu), (60.0, pal.cpu_sys)], 100.0, 20, pal.track);
         let over_chars: usize = over.iter().map(|s| s.content.chars().count()).sum();
         assert_eq!(over_chars, 20);
+        // Distinct shading glyphs for primary (`█`) vs secondary (`▓`) segments
+        assert!(over[0].content.contains('█'));
+        assert!(over[1].content.contains('▓'));
+
+        // Thin hairline bar for Style B (`Clean Instrument`) must preserve exact width
+        let thin = thin_segmented_bar_spans(
+            &[(30.0, pal.cpu), (15.0, pal.cpu_sys), (10.0, pal.mem_comp)],
+            100.0,
+            30,
+            pal.track,
+        );
+        let thin_chars: usize = thin.iter().map(|s| s.content.chars().count()).sum();
+        assert_eq!(thin_chars, 30);
+        assert!(thin[0].content.ends_with('╸'));
     }
 
     #[test]

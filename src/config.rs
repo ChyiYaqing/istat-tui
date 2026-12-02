@@ -59,6 +59,8 @@ impl TempUnit {
 pub enum LayoutMode {
     /// Style A: Precision Cockpit (2x3 rounded dashboard cards with area/mirror graphs & segmented bars)
     Cockpit,
+    /// Style B: Clean Instrument (minimal 2x3 rounded cards with hairline progress bars & airy hierarchy)
+    Clean,
     /// Style C: iStat Menus HUD (menubar telemetry strip + large left oscilloscopes + right hardware drawer)
     Hud,
 }
@@ -66,7 +68,8 @@ pub enum LayoutMode {
 impl LayoutMode {
     pub fn toggle(self) -> Self {
         match self {
-            LayoutMode::Cockpit => LayoutMode::Hud,
+            LayoutMode::Cockpit => LayoutMode::Clean,
+            LayoutMode::Clean => LayoutMode::Hud,
             LayoutMode::Hud => LayoutMode::Cockpit,
         }
     }
@@ -74,6 +77,7 @@ impl LayoutMode {
     pub fn as_str(self) -> &'static str {
         match self {
             LayoutMode::Cockpit => "cockpit",
+            LayoutMode::Clean => "clean",
             LayoutMode::Hud => "hud",
         }
     }
@@ -81,6 +85,7 @@ impl LayoutMode {
     pub fn label(self) -> &'static str {
         match self {
             LayoutMode::Cockpit => "Cockpit",
+            LayoutMode::Clean => "Clean",
             LayoutMode::Hud => "HUD",
         }
     }
@@ -88,6 +93,7 @@ impl LayoutMode {
     pub fn from_str(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "cockpit" | "dashboard" | "grid" => Some(LayoutMode::Cockpit),
+            "clean" | "minimal" | "instrument" => Some(LayoutMode::Clean),
             "hud" | "focus" | "istat" => Some(LayoutMode::Hud),
             _ => None,
         }
@@ -603,9 +609,13 @@ mod tests {
         assert_eq!(parsed_noisy.theme, ThemePreset::Amber);
         assert_eq!(parsed_noisy.layout, LayoutMode::Hud);
 
-        // Legacy theme names remain backward-compatible
+        // Legacy theme names remain backward-compatible; all 3 layout presets parse cleanly
         assert_eq!(ThemePreset::from_str("default"), Some(ThemePreset::Macos));
         assert_eq!(ThemePreset::from_str("ocean"), Some(ThemePreset::Nord));
+        assert_eq!(LayoutMode::from_str("clean"), Some(LayoutMode::Clean));
+        assert_eq!(LayoutMode::Cockpit.toggle(), LayoutMode::Clean);
+        assert_eq!(LayoutMode::Clean.toggle(), LayoutMode::Hud);
+        assert_eq!(LayoutMode::Hud.toggle(), LayoutMode::Cockpit);
 
         let escaped_table = "interval_ms = 1_500\n[\"a\\\"#b\"]\ninterval_ms = 500\n";
         let parsed_escaped = AppConfig::parse_toml(escaped_table);
