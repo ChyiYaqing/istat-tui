@@ -1,3 +1,4 @@
+use crate::collect::process::build_process_tree;
 use crate::config::{AppConfig, TempUnit, ThemePreset};
 use crate::model::{
     CapabilityStatus, CoreDomainSnapshot, FanStatus, HardwareDomainSnapshot, PowerDomainState,
@@ -76,6 +77,15 @@ impl ProcessSort {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct PendingKill {
+    pub pid: i32,
+    pub start_time_sec: u64,
+    pub start_time_usec: u64,
+    pub name: String,
+    pub signal: i32,
+}
+
 pub struct UiState {
     pub tab: Tab,
     pub scroll: u16,
@@ -83,8 +93,20 @@ pub struct UiState {
     pub proc_sort: ProcessSort,
     pub proc_filter: String,
     pub filter_mode: bool,
+    pub proc_tree: bool,
+    pub proc_selected_key: Option<(i32, u64, u64)>,
+    pub proc_nav_delta: i32,
+    pub proc_select_first: bool,
+    pub proc_selected_info: Option<(i32, u64, u64, String)>,
+    pub pending_kill: Option<PendingKill>,
+    pub kill_prompt_visible: bool,
     pub temp_unit: TempUnit,
     pub theme: ThemePreset,
+    pub cpu_warn_pct: u8,
+    pub mem_warn_pct: u8,
+    pub temp_warn_c: u8,
+    pub hide_virtual_disks: bool,
+    pub hide_inactive_interfaces: bool,
     pub paused: bool,
     pub show_help: bool,
     pub status_msg: Option<(String, Instant)>,
@@ -104,8 +126,20 @@ impl UiState {
             proc_sort: ProcessSort::Cpu,
             proc_filter: String::new(),
             filter_mode: false,
+            proc_tree: false,
+            proc_selected_key: None,
+            proc_nav_delta: 0,
+            proc_select_first: false,
+            proc_selected_info: None,
+            pending_kill: None,
+            kill_prompt_visible: false,
             temp_unit: cfg.temp_unit,
             theme: cfg.theme,
+            cpu_warn_pct: cfg.cpu_warn_pct,
+            mem_warn_pct: cfg.mem_warn_pct,
+            temp_warn_c: cfg.temp_warn_c,
+            hide_virtual_disks: cfg.hide_virtual_disks,
+            hide_inactive_interfaces: cfg.hide_inactive_interfaces,
             paused: false,
             show_help: false,
             status_msg: None,
@@ -148,11 +182,22 @@ pub struct RenderContext<'a> {
 }
 
 pub fn render_app(frame: &mut Frame, ctx: &mut RenderContext<'_>) {
+    ctx.ui.kill_prompt_visible = false;
     let area = frame.area();
     if area.width < 20 || area.height < 6 {
         ctx.ui.max_scroll = 0;
         ctx.ui.scroll = 0;
-        let p = Paragraph::new("Terminal too small");
+        let cancelled = ctx.ui.pending_kill.take().is_some();
+        if cancelled {
+            ctx.ui
+                .set_status("Terminal too small for signal confirmation; cancelled".into());
+        }
+        let msg = if cancelled {
+            "Terminal too small\nSignal cancelled"
+        } else {
+            "Terminal too small"
+        };
+        let p = Paragraph::new(msg);
         frame.render_widget(p, area);
         return;
     }
@@ -175,9 +220,35 @@ pub fn render_app(frame: &mut Frame, ctx: &mut RenderContext<'_>) {
         Tab::Hardware => render_hardware(frame, chunks[1], ctx),
         Tab::Processes => render_processes(frame, chunks[1], ctx),
     }
+    let pending_to_draw = if let Some(pk) = ctx.ui.pending_kill.clone() {
+        if let Some(prepared) = prepare_kill_overlay(area, &pk) {
+            ctx.ui.kill_prompt_visible = true;
+            Some(prepared)
+        } else {
+            ctx.ui.pending_kill = None;
+            ctx.ui.kill_prompt_visible = false;
+            ctx.ui
+                .set_status("Terminal too small for signal confirmation; cancelled".into());
+            None
+        }
+    } else {
+        None
+    };
+
     render_footer(frame, chunks[2], ctx);
     if ctx.ui.show_help {
         render_help_overlay(frame, area, ctx);
+    }
+    if let Some((popup, wrapped_lines)) = pending_to_draw {
+        frame.render_widget(Clear, popup);
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .title(Span::styled(
+                " Confirm Process Signal ",
+                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+            ))
+            .style(Style::default().bg(Color::Black));
+        frame.render_widget(Paragraph::new(wrapped_lines).block(block), popup);
     }
 }
 
@@ -276,8 +347,9 @@ fn render_footer(frame: &mut Frame, area: Rect, ctx: &RenderContext<'_>) {
         )
     } else if ctx.ui.tab == Tab::Processes {
         format!(
-            "1-6/Tab:View  c/m/p:Sort({})  /:Filter({})  Space:Pause  ?:Help  q:Quit",
+            "c/m/p:Sort({})  T:{}  /:Filter({})  x:TERM  K:KILL  j/k:Select  ?:Help  q:Quit",
             ctx.ui.proc_sort.label(),
+            if ctx.ui.proc_tree { "Flat" } else { "Tree" },
             if ctx.ui.proc_filter.is_empty() {
                 "none"
             } else {
@@ -285,7 +357,15 @@ fn render_footer(frame: &mut Frame, area: Rect, ctx: &RenderContext<'_>) {
             }
         )
     } else if ctx.ui.tab == Tab::Disks {
-        "1-6/Tab:View  s:NVMe SMART  Space:Pause  +/-:Rate  u:°C/°F  t:Theme  W:Save  ?:Help  q:Quit".to_string()
+        format!(
+            "1-6/Tab:View  s:NVMe SMART  v:{}  Space:Pause  W:Save  ?:Help  q:Quit",
+            if ctx.ui.hide_virtual_disks { "Show Virt" } else { "Hide Virt" }
+        )
+    } else if ctx.ui.tab == Tab::Network {
+        format!(
+            "1-6/Tab:View  v:{}  Space:Pause  W:Save  ?:Help  q:Quit",
+            if ctx.ui.hide_inactive_interfaces { "Show Down" } else { "Hide Down" }
+        )
     } else {
         "1-6/Tab:View  Space:Pause  +/-:Rate  u:°C/°F  t:Theme  W:Save  ?:Help  q:Quit".to_string()
     };
@@ -334,7 +414,8 @@ fn render_help_overlay(frame: &mut Frame, area: Rect, ctx: &RenderContext<'_>) {
             ctx.ui.theme.as_str()
         )),
         Line::from(format!("  W                       Save config ({})", truncate_str(&cfg_path, 34))),
-        Line::from("  s (Disks)               On-demand NVMe SMART health query"),
+        Line::from("  s (Disks) / v (Disk/Net) NVMe SMART query / toggle virtual or down"),
+        Line::from("  T / x / K (Processes)   Toggle Tree / send SIGTERM / send SIGKILL"),
         Line::from("  c/m/p, / (Processes)    Sort by CPU/RSS/PID, filter by name"),
         Line::from("  ? / Esc / q             Close help (q on main view quits)"),
     ];
@@ -348,6 +429,50 @@ fn render_help_overlay(frame: &mut Frame, area: Rect, ctx: &RenderContext<'_>) {
         ))
         .style(Style::default().bg(Color::Black));
     frame.render_widget(Paragraph::new(lines).block(block), popup);
+}
+
+/// Pre-wraps the confirmation dialog with `wrap_lines_to_width` so measured height and rendered
+/// lines are 100% identical (no word-wrap mismatch). Returns `None` if the terminal is too small
+/// to show the full signal, PID, process name, and confirmation prompt.
+fn prepare_kill_overlay(area: Rect, pk: &PendingKill) -> Option<(Rect, Vec<Line<'static>>)> {
+    let sig_name = if pk.signal == libc::SIGKILL {
+        "SIGKILL (9)"
+    } else {
+        "SIGTERM (15)"
+    };
+    let target_line = format!("Send {sig_name} to PID {} ({})?", pk.pid, pk.name);
+    let note_line = "Start time re-verified before kill(2) (Darwin PID-reuse race window remains).";
+    let confirm_line = "Press 'y' to confirm, any other key to cancel.";
+
+    let popup_w = area.width.saturating_sub(4).min(68);
+    if popup_w < 30 {
+        return None;
+    }
+    let inner_w = popup_w.saturating_sub(2);
+    let raw_lines = vec![
+        Line::from(Span::styled(
+            target_line,
+            Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+        )),
+        Line::from(note_line),
+        Line::from(""),
+        Line::from(Span::styled(
+            confirm_line,
+            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+        )),
+    ];
+    let wrapped = wrap_lines_to_width(raw_lines, inner_w);
+    let popup_h = (wrapped.len() + 2) as u16;
+    if area.height < popup_h + 2 {
+        return None;
+    }
+    let popup = Rect {
+        x: area.x + (area.width.saturating_sub(popup_w)) / 2,
+        y: area.y + (area.height.saturating_sub(popup_h)) / 2,
+        width: popup_w,
+        height: popup_h,
+    };
+    Some((popup, wrapped))
 }
 
 // ============================================================================
@@ -400,28 +525,44 @@ fn render_overview(frame: &mut Frame, area: Rect, ctx: &mut RenderContext<'_>) {
 fn build_compact_overview_lines(ctx: &RenderContext<'_>) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
 
-    let cpu_str = match ctx.core.cpu.value() {
-        Some(c) => format!(
-            "{:5.1}% (usr {:4.1}% sys {:4.1}%)  load {:.2} {:.2} {:.2}",
-            c.total_pct, c.user_pct, c.system_pct, c.load_avg[0], c.load_avg[1], c.load_avg[2]
-        ),
-        None => format_reading_state(&ctx.core.cpu).to_string(),
+    let (cpu_str, cpu_color) = match ctx.core.cpu.value() {
+        Some(c) => {
+            let alert = c.total_pct >= ctx.ui.cpu_warn_pct as f64;
+            let badge = if alert { " [ALERT]" } else { "" };
+            (
+                format!(
+                    "{:5.1}%{} (usr {:4.1}% sys {:4.1}%)  load {:.2} {:.2} {:.2}",
+                    c.total_pct, badge, c.user_pct, c.system_pct, c.load_avg[0], c.load_avg[1], c.load_avg[2]
+                ),
+                if alert { Color::Red } else { Color::Cyan },
+            )
+        }
+        None => (format_reading_state(&ctx.core.cpu).to_string(), Color::Cyan),
     };
-    lines.push(kv_line("CPU", cpu_str, Color::Cyan));
+    lines.push(kv_line("CPU", cpu_str, cpu_color));
 
-    let mem_str = match ctx.core.memory.value() {
-        Some(m) => format!(
-            "{} / {} ({:.1}%)  wired {}  comp {}  press {}",
-            format_bytes(m.used_bytes),
-            format_bytes(m.total_bytes),
-            m.used_pct(),
-            format_bytes(m.wired_bytes),
-            format_bytes(m.compressed_bytes),
-            m.pressure.map(|p| p.label()).unwrap_or("--")
-        ),
-        None => format_reading_state(&ctx.core.memory).to_string(),
+    let (mem_str, mem_color) = match ctx.core.memory.value() {
+        Some(m) => {
+            let pct = m.used_pct();
+            let alert = pct >= ctx.ui.mem_warn_pct as f64;
+            let badge = if alert { " [ALERT]" } else { "" };
+            (
+                format!(
+                    "{} / {} ({:.1}%){}  wired {}  comp {}  press {}",
+                    format_bytes(m.used_bytes),
+                    format_bytes(m.total_bytes),
+                    pct,
+                    badge,
+                    format_bytes(m.wired_bytes),
+                    format_bytes(m.compressed_bytes),
+                    m.pressure.map(|p| p.label()).unwrap_or("--")
+                ),
+                if alert { Color::Red } else { Color::Magenta },
+            )
+        }
+        None => (format_reading_state(&ctx.core.memory).to_string(), Color::Magenta),
     };
-    lines.push(kv_line("Memory", mem_str, Color::Magenta));
+    lines.push(kv_line("Memory", mem_str, mem_color));
 
     let disk_str = match ctx.core.disks.value() {
         Some(d) => {
@@ -451,7 +592,7 @@ fn build_compact_overview_lines(ctx: &RenderContext<'_>) -> Vec<Line<'static>> {
     };
     lines.push(kv_line("Network", net_str, Color::Green));
 
-    let therm_str = match ctx.hw.hardware.value() {
+    let (therm_str, therm_color) = match ctx.hw.hardware.value() {
         Some(h) => {
             let fan_s = match &h.fan_status {
                 FanStatus::Fanless { .. } => "Fanless".to_string(),
@@ -466,16 +607,31 @@ fn build_compact_overview_lines(ctx: &RenderContext<'_>) -> Vec<Line<'static>> {
                     .join(" "),
                 FanStatus::Unavailable { .. } => "Fans:--".to_string(),
             };
+            let hot = h
+                .temperatures
+                .iter()
+                .any(|t| t.value >= ctx.ui.temp_warn_c as f64);
+            let hot_badge = if hot { " [HOT]" } else { "" };
             let cpu_peak = peak_temp_for_group(&h.temperatures, ThermalGroup::Cpu);
             let temp_s = cpu_peak
                 .or_else(|| h.temperatures.iter().map(|t| t.value).reduce(f64::max))
-                .map(|t| format!("Peak {} ({} sensors)", ctx.ui.temp_unit.format_temp(t), h.temperatures.len()))
+                .map(|t| {
+                    format!(
+                        "Peak {}{} ({} sensors)",
+                        ctx.ui.temp_unit.format_temp(t),
+                        hot_badge,
+                        h.temperatures.len()
+                    )
+                })
                 .unwrap_or_else(|| "Temp:--".to_string());
-            format!("{temp_s}  {fan_s}")
+            (
+                format!("{temp_s}  {fan_s}"),
+                if hot { Color::Red } else { Color::LightRed },
+            )
         }
-        None => format_reading_state(&ctx.hw.hardware).to_string(),
+        None => (format_reading_state(&ctx.hw.hardware).to_string(), Color::LightRed),
     };
-    lines.push(kv_line("Thermal", therm_str, Color::LightRed));
+    lines.push(kv_line("Thermal", therm_str, therm_color));
 
     let gpu_prefix = ctx
         .hw
@@ -552,14 +708,37 @@ fn push_trend_chart(
 
 fn render_cpu_card(frame: &mut Frame, area: Rect, ctx: &RenderContext<'_>) {
     let pal = ctx.ui.theme.palette();
-    let title = Line::from(vec![
+    let cpu_alert = ctx
+        .core
+        .cpu
+        .value()
+        .is_some_and(|c| c.total_pct >= ctx.ui.cpu_warn_pct as f64);
+    let mut title_spans = vec![
         Span::styled(
             " CPU ",
-            Style::default().fg(pal.cpu).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(if cpu_alert { Color::Red } else { pal.cpu })
+                .add_modifier(Modifier::BOLD),
         ),
         reading_badge_span(&ctx.core.cpu),
-    ]);
-    let block = Block::default().borders(Borders::ALL).title(title);
+    ];
+    if cpu_alert {
+        title_spans.push(Span::styled(
+            " [ALERT] ",
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Red)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(if cpu_alert {
+            Style::default().fg(Color::Red)
+        } else {
+            Style::default()
+        })
+        .title(Line::from(title_spans));
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -612,16 +791,37 @@ fn render_cpu_card(frame: &mut Frame, area: Rect, ctx: &RenderContext<'_>) {
 
 fn render_mem_card(frame: &mut Frame, area: Rect, ctx: &RenderContext<'_>) {
     let pal = ctx.ui.theme.palette();
-    let title = Line::from(vec![
+    let mem_alert = ctx
+        .core
+        .memory
+        .value()
+        .is_some_and(|m| m.used_pct() >= ctx.ui.mem_warn_pct as f64);
+    let mut title_spans = vec![
         Span::styled(
             " Memory ",
             Style::default()
-                .fg(pal.mem)
+                .fg(if mem_alert { Color::Red } else { pal.mem })
                 .add_modifier(Modifier::BOLD),
         ),
         reading_badge_span(&ctx.core.memory),
-    ]);
-    let block = Block::default().borders(Borders::ALL).title(title);
+    ];
+    if mem_alert {
+        title_spans.push(Span::styled(
+            " [ALERT] ",
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Red)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(if mem_alert {
+            Style::default().fg(Color::Red)
+        } else {
+            Style::default()
+        })
+        .title(Line::from(title_spans));
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -803,16 +1003,37 @@ fn peak_temp_for_group(sensors: &[crate::model::SensorReading], group: ThermalGr
 
 fn render_thermal_card(frame: &mut Frame, area: Rect, ctx: &RenderContext<'_>) {
     let pal = ctx.ui.theme.palette();
-    let title = Line::from(vec![
+    let temp_alert = ctx.hw.hardware.value().is_some_and(|h| {
+        h.temperatures
+            .iter()
+            .any(|t| t.value >= ctx.ui.temp_warn_c as f64)
+    });
+    let mut title_spans = vec![
         Span::styled(
             " Thermal & Fans ",
             Style::default()
-                .fg(pal.thermal)
+                .fg(if temp_alert { Color::Red } else { pal.thermal })
                 .add_modifier(Modifier::BOLD),
         ),
         reading_badge_span(&ctx.hw.hardware),
-    ]);
-    let block = Block::default().borders(Borders::ALL).title(title);
+    ];
+    if temp_alert {
+        title_spans.push(Span::styled(
+            " [HOT] ",
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Red)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(if temp_alert {
+            Style::default().fg(Color::Red)
+        } else {
+            Style::default()
+        })
+        .title(Line::from(title_spans));
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -993,7 +1214,7 @@ fn render_power_card(frame: &mut Frame, area: Rect, ctx: &RenderContext<'_>) {
                 .devices
                 .iter()
                 .take(2)
-                .map(|d| format!("{} {}%", truncate_str(&d.name, 16), d.battery_pct))
+                .map(|d| format!("{} {}", truncate_str(&d.name, 16), d.format_battery_summary()))
                 .collect::<Vec<_>>()
                 .join("  ");
             lines.push(Line::from(Span::styled(
@@ -1146,8 +1367,18 @@ fn render_disks(frame: &mut Frame, area: Rect, ctx: &mut RenderContext<'_>) {
     let mut lines = Vec::new();
     match ctx.core.disks.value() {
         Some(d) => {
+            let hidden_virt = if ctx.ui.hide_virtual_disks {
+                d.devices.iter().filter(|dev| dev.is_virtual).count()
+            } else {
+                0
+            };
+            let header_note = if hidden_virt > 0 {
+                format!("Block Devices (hiding {hidden_virt} virtual; press 'v' to toggle)")
+            } else {
+                "Block Devices (IOBlockStorageDriver; overview totals sum physical only; 'v' hides virtual)".into()
+            };
             lines.push(Line::from(Span::styled(
-                "Block Devices (IOBlockStorageDriver; overview totals sum physical only)",
+                header_note,
                 Style::default()
                     .fg(Color::Yellow)
                     .add_modifier(Modifier::BOLD),
@@ -1156,7 +1387,11 @@ fn render_disks(frame: &mut Frame, area: Rect, ctx: &mut RenderContext<'_>) {
                 "{:<16} {:<6} {:>12} {:>12} {:>8} {:>8} {:>11} {:>11}",
                 "Device", "Type", "Read/s", "Write/s", "R IOPS", "W IOPS", "Total R", "Total W"
             )));
-            for dev in &d.devices {
+            for dev in d
+                .devices
+                .iter()
+                .filter(|dev| !ctx.ui.hide_virtual_disks || !dev.is_virtual)
+            {
                 let kind = if dev.is_virtual { "virt" } else { "phys" };
                 lines.push(Line::from(format!(
                     "{:<16} {:<6} {:>12} {:>12} {:>8} {:>8} {:>11} {:>11}",
@@ -1366,12 +1601,30 @@ fn render_network(frame: &mut Frame, area: Rect, ctx: &mut RenderContext<'_>) {
                     lines.push(Line::from(Span::styled(row, Style::default().fg(pal.net))));
                 }
             }
+            let hidden_down = if ctx.ui.hide_inactive_interfaces {
+                n.interfaces
+                    .iter()
+                    .filter(|i| !(i.is_up && i.is_running))
+                    .count()
+            } else {
+                0
+            };
+            if hidden_down > 0 {
+                lines.push(Line::from(Span::styled(
+                    format!("Hiding {hidden_down} inactive interfaces (press 'v' to show all)"),
+                    Style::default().fg(pal.muted),
+                )));
+            }
             lines.push(Line::from(""));
             lines.push(Line::from(format!(
                 "{:<10} {:<8} {:<5} {:<15} {:>11} {:>11} {:>11} {:>11}",
                 "Interface", "Kind", "State", "IPv4", "RX/s", "TX/s", "Total RX", "Total TX"
             )));
-            for iface in &n.interfaces {
+            for iface in n
+                .interfaces
+                .iter()
+                .filter(|i| !ctx.ui.hide_inactive_interfaces || (i.is_up && i.is_running))
+            {
                 let state = if iface.is_up && iface.is_running {
                     "UP"
                 } else if iface.is_up {
@@ -1653,34 +1906,43 @@ fn render_hardware(frame: &mut Frame, area: Rect, ctx: &mut RenderContext<'_>) {
 
             if !h.temperatures.is_empty() {
                 lines.push(Line::from(""));
+                let hot_thresh = ctx.ui.temp_warn_c as f64;
                 for t in &h.temperatures {
-                    lines.push(Line::from(format!(
+                    let row_str = format!(
                         "[{:<7}] {:<24} {:>7}  [{}]",
                         t.group.label(),
                         truncate_str(&t.label, 24),
                         ctx.ui.temp_unit.format_temp(t.value),
                         t.source
-                    )));
+                    );
+                    if t.value >= hot_thresh {
+                        lines.push(Line::from(Span::styled(
+                            format!("{row_str}  [HOT]"),
+                            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+                        )));
+                    } else {
+                        lines.push(Line::from(row_str));
+                    }
                 }
             }
 
             if let Some(bt) = ctx.hw.bluetooth.value() {
                 lines.push(Line::from(""));
                 lines.push(Line::from(Span::styled(
-                    "Wireless / Bluetooth Peripherals (IORegistry HID, zero-sudo)",
+                    "Wireless / Bluetooth Peripherals (HID + AirPods/Audio, zero-sudo)",
                     Style::default()
                         .fg(ctx.ui.theme.palette().accent)
                         .add_modifier(Modifier::BOLD),
                 )));
                 if bt.devices.is_empty() {
-                    lines.push(Line::from("  No battery-reporting wireless HID peripherals connected"));
+                    lines.push(Line::from("  No battery-reporting wireless peripherals connected"));
                 } else {
                     for d in &bt.devices {
-                        let tr = d.transport.as_deref().unwrap_or("HID");
+                        let tr = d.transport.as_deref().unwrap_or("Bluetooth");
                         lines.push(Line::from(format!(
-                            "  {:<28} {:>3}%  [{}]",
+                            "  {:<28} {:<20} [{}]",
                             truncate_str(&d.name, 28),
-                            d.battery_pct,
+                            d.format_battery_summary(),
                             tr
                         )));
                     }
@@ -1729,8 +1991,11 @@ fn render_hardware(frame: &mut Frame, area: Rect, ctx: &mut RenderContext<'_>) {
 // ============================================================================
 
 fn render_processes(frame: &mut Frame, area: Rect, ctx: &mut RenderContext<'_>) {
+    let pal = ctx.ui.theme.palette();
+    let mode_lbl = if ctx.ui.proc_tree { "tree" } else { "flat" };
     let block = Block::default().borders(Borders::ALL).title(format!(
-        " Processes (on-demand · sort: {}) ",
+        " Processes (on-demand · {} · sort: {}) ",
+        mode_lbl,
         ctx.ui.proc_sort.label()
     ));
     let inner = block.inner(area);
@@ -1739,6 +2004,10 @@ fn render_processes(frame: &mut Frame, area: Rect, ctx: &mut RenderContext<'_>) 
     let Some(snap) = ctx.procs.value() else {
         ctx.ui.max_scroll = 0;
         ctx.ui.scroll = 0;
+        ctx.ui.proc_selected_key = None;
+        ctx.ui.proc_selected_info = None;
+        ctx.ui.proc_nav_delta = 0;
+        ctx.ui.proc_select_first = false;
         let msg = Paragraph::new(format!(
             "Process scanner: {} (runs only while this tab is open)",
             format_reading_state(ctx.procs)
@@ -1769,37 +2038,128 @@ fn render_processes(frame: &mut Frame, area: Rect, ctx: &mut RenderContext<'_>) 
         ProcessSort::Pid => list.sort_by(|a, b| a.pid.cmp(&b.pid)),
     }
 
+    let ordered: Vec<(usize, &crate::model::ProcessInfo)> = if ctx.ui.proc_tree {
+        build_process_tree(&list)
+    } else {
+        list.into_iter().map(|p| (0usize, p)).collect()
+    };
+
     // Reserve 1 line for header; guarantee at least 1 visible data row when inner.height >= 2
     let visible_rows = (inner.height as usize).saturating_sub(1).max(1);
-    let skip = ctx.ui.clamp_scroll(list.len(), visible_rows) as usize;
+    let nav_delta = std::mem::take(&mut ctx.ui.proc_nav_delta);
+    let select_first = std::mem::take(&mut ctx.ui.proc_select_first);
+
+    let selected_idx: Option<usize> = if ordered.is_empty() {
+        ctx.ui.proc_selected_key = None;
+        ctx.ui.proc_selected_info = None;
+        ctx.ui.scroll = 0;
+        ctx.ui.max_scroll = 0;
+        None
+    } else {
+        // Resolve selection by process identity `(pid, start_time_sec, start_time_usec)` so live
+        // CPU/RSS re-sorting NEVER silently switches the selected target to a different process.
+        let current_idx = ctx.ui.proc_selected_key.and_then(|key| {
+            ordered.iter().position(|(_, p)| {
+                (p.pid, p.start_time_sec, p.start_time_usec) == key
+            })
+        });
+
+        let resolved_idx = if select_first {
+            Some(0)
+        } else if let Some(idx) = current_idx {
+            let next = (idx as isize + nav_delta as isize).clamp(0, (ordered.len() - 1) as isize)
+                as usize;
+            Some(next)
+        } else if nav_delta != 0 {
+            let base = (ctx.ui.scroll as usize).min(ordered.len() - 1);
+            let next = if nav_delta > 0 {
+                (base + nav_delta as usize - 1).min(ordered.len() - 1)
+            } else {
+                base.saturating_sub(nav_delta.unsigned_abs() as usize)
+            };
+            Some(next)
+        } else {
+            // Previously selected process exited or no selection yet: clear rather than silently re-targeting
+            None
+        };
+
+        if let Some(idx) = resolved_idx {
+            let sel = ordered[idx].1;
+            ctx.ui.proc_selected_key = Some((sel.pid, sel.start_time_sec, sel.start_time_usec));
+            ctx.ui.proc_selected_info = Some((
+                sel.pid,
+                sel.start_time_sec,
+                sel.start_time_usec,
+                sel.name.clone(),
+            ));
+            let cur_scroll = ctx.ui.scroll as usize;
+            if idx < cur_scroll {
+                ctx.ui.scroll = idx.min(u16::MAX as usize) as u16;
+            } else if idx >= cur_scroll + visible_rows {
+                let new_scroll = idx + 1 - visible_rows;
+                ctx.ui.scroll = new_scroll.min(u16::MAX as usize) as u16;
+            }
+        } else {
+            ctx.ui.proc_selected_key = None;
+            ctx.ui.proc_selected_info = None;
+        }
+        resolved_idx
+    };
+    let skip = ctx.ui.clamp_scroll(ordered.len(), visible_rows) as usize;
+    let sel_style = Style::default()
+        .fg(pal.tab_active_fg)
+        .bg(pal.tab_active_bg)
+        .add_modifier(Modifier::BOLD);
+
+    let format_name = |depth: usize, name: &str| -> String {
+        if depth == 0 {
+            name.to_string()
+        } else {
+            let capped = depth.min(6);
+            let indent = "  ".repeat(capped.saturating_sub(1));
+            format!("{indent}└─ {name}")
+        }
+    };
 
     if inner.width < 32 {
         // Ultra-narrow mode (down to 20-col terminal): keep PID + NAME only
-        let rows = list.into_iter().skip(skip).take(visible_rows).map(|p| {
-            Row::new(vec![
-                Cell::from(format!("{:>6}", p.pid)),
-                Cell::from(p.name.clone()),
-            ])
-        });
+        let rows = ordered
+            .into_iter()
+            .enumerate()
+            .skip(skip)
+            .take(visible_rows)
+            .map(|(idx, (depth, p))| {
+                let row = Row::new(vec![
+                    Cell::from(format!("{:>6}", p.pid)),
+                    Cell::from(format_name(depth, &p.name)),
+                ]);
+                if selected_idx == Some(idx) { row.style(sel_style) } else { row }
+            });
         let header = Row::new(vec!["   PID", "NAME"])
-            .style(Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD));
+            .style(Style::default().fg(pal.accent).add_modifier(Modifier::BOLD));
         let table = Table::new(rows, [Constraint::Length(6), Constraint::Min(4)]).header(header);
         frame.render_widget(table, inner);
     } else if inner.width < 52 {
-        let rows = list.into_iter().skip(skip).take(visible_rows).map(|p| {
-            Row::new(vec![
-                Cell::from(format!("{:>6}", p.pid)),
-                Cell::from(
-                    p.cpu_pct
-                        .map(|c| format!("{c:>5.1}%"))
-                        .unwrap_or_else(|| "   --".into()),
-                ),
-                Cell::from(format!("{:>8}", format_bytes(p.rss_bytes))),
-                Cell::from(p.name.clone()),
-            ])
-        });
+        let rows = ordered
+            .into_iter()
+            .enumerate()
+            .skip(skip)
+            .take(visible_rows)
+            .map(|(idx, (depth, p))| {
+                let row = Row::new(vec![
+                    Cell::from(format!("{:>6}", p.pid)),
+                    Cell::from(
+                        p.cpu_pct
+                            .map(|c| format!("{c:>5.1}%"))
+                            .unwrap_or_else(|| "   --".into()),
+                    ),
+                    Cell::from(format!("{:>8}", format_bytes(p.rss_bytes))),
+                    Cell::from(format_name(depth, &p.name)),
+                ]);
+                if selected_idx == Some(idx) { row.style(sel_style) } else { row }
+            });
         let header = Row::new(vec!["   PID", "  CPU%", "     RSS", "NAME"])
-            .style(Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD));
+            .style(Style::default().fg(pal.accent).add_modifier(Modifier::BOLD));
         let table = Table::new(
             rows,
             [
@@ -1812,22 +2172,28 @@ fn render_processes(frame: &mut Frame, area: Rect, ctx: &mut RenderContext<'_>) 
         .header(header);
         frame.render_widget(table, inner);
     } else {
-        let rows = list.into_iter().skip(skip).take(visible_rows).map(|p| {
-            Row::new(vec![
-                Cell::from(format!("{:>6}", p.pid)),
-                Cell::from(
-                    p.cpu_pct
-                        .map(|c| format!("{c:>6.1}%"))
-                        .unwrap_or_else(|| "    --".into()),
-                ),
-                Cell::from(format!("{:>10}", format_bytes(p.rss_bytes))),
-                Cell::from(format!("{:>4}", p.threads)),
-                Cell::from(p.name.clone()),
-            ])
-        });
+        let rows = ordered
+            .into_iter()
+            .enumerate()
+            .skip(skip)
+            .take(visible_rows)
+            .map(|(idx, (depth, p))| {
+                let row = Row::new(vec![
+                    Cell::from(format!("{:>6}", p.pid)),
+                    Cell::from(
+                        p.cpu_pct
+                            .map(|c| format!("{c:>6.1}%"))
+                            .unwrap_or_else(|| "    --".into()),
+                    ),
+                    Cell::from(format!("{:>10}", format_bytes(p.rss_bytes))),
+                    Cell::from(format!("{:>4}", p.threads)),
+                    Cell::from(format_name(depth, &p.name)),
+                ]);
+                if selected_idx == Some(idx) { row.style(sel_style) } else { row }
+            });
 
         let header = Row::new(vec!["   PID", "   CPU%", "       RSS", " THR", "NAME"])
-            .style(Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD));
+            .style(Style::default().fg(pal.accent).add_modifier(Modifier::BOLD));
 
         let table = Table::new(
             rows,

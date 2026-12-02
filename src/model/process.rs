@@ -11,6 +11,7 @@ pub struct ProcessInfo {
     pub virtual_bytes: u64,
     pub threads: i32,
     pub start_time_sec: u64,
+    pub start_time_usec: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]

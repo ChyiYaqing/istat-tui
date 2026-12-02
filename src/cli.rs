@@ -371,10 +371,10 @@ fn write_once_text(w: &mut impl Write, snap: &FullSnapshot) -> io::Result<()> {
             let summary = bt
                 .devices
                 .iter()
-                .map(|d| format!("{}={}%", d.name, d.battery_pct))
+                .map(|d| format!("{}={}", d.name, d.format_battery_summary()))
                 .collect::<Vec<_>>()
                 .join(", ");
-            writeln!(w, "BT HID:  {summary}")?;
+            writeln!(w, "BT:      {summary}")?;
         }
     }
 

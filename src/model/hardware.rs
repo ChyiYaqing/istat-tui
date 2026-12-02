@@ -115,9 +115,39 @@ pub struct SocTelemetrySnapshot {
 pub struct BluetoothDeviceBattery {
     pub name: String,
     pub transport: Option<String>,
-    pub battery_pct: u8,
+    /// Single/primary battery percentage (e.g. Magic Mouse, Keyboard, Beats, single pod)
+    pub battery_pct: Option<u8>,
+    /// AirPods / wireless earbuds Left battery percentage
+    pub left_pct: Option<u8>,
+    /// AirPods / wireless earbuds Right battery percentage
+    pub right_pct: Option<u8>,
+    /// AirPods / wireless earbuds Charging Case battery percentage
+    pub case_pct: Option<u8>,
     pub vendor_id: Option<u32>,
     pub product_id: Option<u32>,
+}
+
+impl BluetoothDeviceBattery {
+    pub fn format_battery_summary(&self) -> String {
+        let mut parts = Vec::new();
+        if let Some(l) = self.left_pct {
+            parts.push(format!("L:{l}%"));
+        }
+        if let Some(r) = self.right_pct {
+            parts.push(format!("R:{r}%"));
+        }
+        if let Some(c) = self.case_pct {
+            parts.push(format!("Case:{c}%"));
+        }
+        if parts.is_empty() {
+            if let Some(m) = self.battery_pct {
+                return format!("{m}%");
+            }
+            "--".into()
+        } else {
+            parts.join(" ")
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]

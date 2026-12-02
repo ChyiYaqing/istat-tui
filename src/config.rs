@@ -165,6 +165,16 @@ pub struct AppConfig {
     pub interval_ms: u64,
     pub temp_unit: TempUnit,
     pub theme: ThemePreset,
+    /// Alert highlight threshold for CPU usage % (default 80)
+    pub cpu_warn_pct: u8,
+    /// Alert highlight threshold for Memory usage % (default 85)
+    pub mem_warn_pct: u8,
+    /// Alert highlight threshold for temperature in Celsius (default 85)
+    pub temp_warn_c: u8,
+    /// Hide virtual disk images (DMG/sparsebundle) in Disks view
+    pub hide_virtual_disks: bool,
+    /// Hide down/inactive network interfaces in Network view
+    pub hide_inactive_interfaces: bool,
 }
 
 impl Default for AppConfig {
@@ -173,6 +183,11 @@ impl Default for AppConfig {
             interval_ms: 1000,
             temp_unit: TempUnit::Celsius,
             theme: ThemePreset::Default,
+            cpu_warn_pct: 80,
+            mem_warn_pct: 85,
+            temp_warn_c: 85,
+            hide_virtual_disks: false,
+            hide_inactive_interfaces: false,
         }
     }
 }
@@ -302,6 +317,31 @@ impl AppConfig {
                         }
                     }
                 }
+                "cpu_warn_pct" => {
+                    if let Ok(v) = raw_val.replace('_', "").parse::<i64>() {
+                        cfg.cpu_warn_pct = v.clamp(10, 100) as u8;
+                    }
+                }
+                "mem_warn_pct" => {
+                    if let Ok(v) = raw_val.replace('_', "").parse::<i64>() {
+                        cfg.mem_warn_pct = v.clamp(10, 100) as u8;
+                    }
+                }
+                "temp_warn_c" => {
+                    if let Ok(v) = raw_val.replace('_', "").parse::<i64>() {
+                        cfg.temp_warn_c = v.clamp(40, 120) as u8;
+                    }
+                }
+                "hide_virtual_disks" => {
+                    if let Ok(b) = raw_val.parse::<bool>() {
+                        cfg.hide_virtual_disks = b;
+                    }
+                }
+                "hide_inactive_interfaces" => {
+                    if let Ok(b) = raw_val.parse::<bool>() {
+                        cfg.hide_inactive_interfaces = b;
+                    }
+                }
                 _ => {}
             }
         }
@@ -310,10 +350,23 @@ impl AppConfig {
 
     pub fn to_toml(&self) -> String {
         format!(
-            "# istat-tui configuration\ninterval_ms = {}\ntemp_unit = \"{}\"\ntheme = \"{}\"\n",
+            "# istat-tui configuration\n\
+             interval_ms = {}\n\
+             temp_unit = \"{}\"\n\
+             theme = \"{}\"\n\
+             cpu_warn_pct = {}\n\
+             mem_warn_pct = {}\n\
+             temp_warn_c = {}\n\
+             hide_virtual_disks = {}\n\
+             hide_inactive_interfaces = {}\n",
             self.interval_ms.clamp(250, 10_000),
             self.temp_unit.as_str(),
             self.theme.as_str(),
+            self.cpu_warn_pct.clamp(10, 100),
+            self.mem_warn_pct.clamp(10, 100),
+            self.temp_warn_c.clamp(40, 120),
+            self.hide_virtual_disks,
+            self.hide_inactive_interfaces,
         )
     }
 }
@@ -388,6 +441,11 @@ mod tests {
             interval_ms: 500,
             temp_unit: TempUnit::Fahrenheit,
             theme: ThemePreset::Ocean,
+            cpu_warn_pct: 75,
+            mem_warn_pct: 90,
+            temp_warn_c: 88,
+            hide_virtual_disks: true,
+            hide_inactive_interfaces: true,
         };
         let encoded = cfg.to_toml();
         let parsed = AppConfig::parse_toml(&encoded);
@@ -403,8 +461,13 @@ mod tests {
         let parsed_escaped = AppConfig::parse_toml(escaped_table);
         assert_eq!(parsed_escaped.interval_ms, 1500);
 
-        let clamped = AppConfig::parse_toml("interval_ms = 50\n");
+        let clamped = AppConfig::parse_toml(
+            "interval_ms = 50\ncpu_warn_pct = 256\nmem_warn_pct = -5\ntemp_warn_c = 999\n",
+        );
         assert_eq!(clamped.interval_ms, 250);
+        assert_eq!(clamped.cpu_warn_pct, 100);
+        assert_eq!(clamped.mem_warn_pct, 10);
+        assert_eq!(clamped.temp_warn_c, 120);
     }
 
     #[test]

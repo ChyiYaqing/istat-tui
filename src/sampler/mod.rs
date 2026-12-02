@@ -350,13 +350,13 @@ impl SamplerEngine {
                         let gpu = IoAcceleratorGpuSampler::new();
                         let mut ioreport = IoReportSampler::new();
                         let wifi = CoreWlanWifiSampler::new();
-                        let bt = IoKitBluetoothSampler::new();
+                        let mut bt = IoKitBluetoothSampler::new();
                         let mut hw = HardwareSampler::new(ioreport.capability_detail());
 
                         let mut cached_power = battery.sample();
                         let mut cached_wifi = wifi.sample();
                         let mut cached_hw = hw.sample();
-                        let mut cached_bt = bt.sample();
+                        let mut cached_bt = bt.sample_with_cancel(|| ctrl.shutdown.load(Ordering::Acquire));
 
                         // Immediate initial baseline
                         let snap = HardwareDomainSnapshot {
@@ -382,7 +382,8 @@ impl SamplerEngine {
                                 cached_hw = hw.sample();
                             }
                             if tick_count > 0 && tick_count % 3 == 0 {
-                                cached_bt = bt.sample();
+                                cached_bt =
+                                    bt.sample_with_cancel(|| ctrl.shutdown.load(Ordering::Acquire));
                             }
                             let snap = HardwareDomainSnapshot {
                                 power: cached_power.clone(),
@@ -656,7 +657,7 @@ pub fn collect_once(window: Duration, include_processes: bool) -> FullSnapshot {
     let gpu = IoAcceleratorGpuSampler::new();
     let mut ioreport = IoReportSampler::new();
     let wifi = CoreWlanWifiSampler::new();
-    let bt = IoKitBluetoothSampler::new();
+    let mut bt = IoKitBluetoothSampler::new();
     let mut hw = HardwareSampler::new(ioreport.capability_detail());
     let mut proc_sampler = if include_processes {
         Some(LibprocProcessSampler::new())

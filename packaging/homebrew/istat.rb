@@ -4,9 +4,9 @@ class Istat < Formula
   version "0.1.0"
   license "MIT"
 
-  # Update URL and sha256 after publishing a tagged Universal Binary release
+  # Update OWNER to your GitHub username/org after pushing the v0.1.0 release
   url "https://github.com/OWNER/istat-tui/releases/download/v#{version}/istat-v#{version}-macos-universal.tar.gz"
-  sha256 "REPLACE_WITH_RELEASE_TARBALL_SHA256"
+  sha256 "91c280f01845ba1061d7579b88b8bdd4ec68d77ab41dda149fd51a7e6253b397"
 
   depends_on :macos
   depends_on macos: :ventura

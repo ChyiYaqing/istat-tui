@@ -1,10 +1,11 @@
 pub mod layout;
 pub mod widgets;
 
+use crate::collect::process::send_signal_verified;
 use crate::config::{AppConfig, step_interval_faster, step_interval_slower};
 use crate::model::{CoreDomainSnapshot, HardwareDomainSnapshot, ProcessSnapshot, Reading};
 use crate::sampler::{HistorySeries, SamplerEngine};
-use crate::tui::layout::{ProcessSort, RenderContext, Tab, UiState, render_app};
+use crate::tui::layout::{PendingKill, ProcessSort, RenderContext, Tab, UiState, render_app};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
@@ -116,6 +117,7 @@ fn run_loop(
                     dirty = true;
                 }
                 Event::Resize(_, _) => {
+                    ui.kill_prompt_visible = false;
                     dirty = true;
                 }
                 _ => {}
@@ -133,6 +135,30 @@ fn handle_key(
 ) -> bool {
     if modifiers.contains(KeyModifiers::CONTROL) && code == KeyCode::Char('c') {
         return true;
+    }
+
+    if let Some(pk) = ui.pending_kill.clone() {
+        match code {
+            KeyCode::Char('y') | KeyCode::Char('Y') if ui.kill_prompt_visible => {
+                ui.pending_kill = None;
+                ui.kill_prompt_visible = false;
+                let sig_name = if pk.signal == libc::SIGKILL { "SIGKILL" } else { "SIGTERM" };
+                match send_signal_verified(pk.pid, pk.start_time_sec, pk.start_time_usec, pk.signal)
+                {
+                    Ok(()) => ui.set_status(format!(
+                        "Sent {sig_name} to PID {} ({})",
+                        pk.pid, pk.name
+                    )),
+                    Err(e) => ui.set_status(format!("Signal failed: {e}")),
+                }
+            }
+            _ => {
+                ui.pending_kill = None;
+                ui.kill_prompt_visible = false;
+                ui.set_status("Cancelled process signal".into());
+            }
+        }
+        return false;
     }
 
     if ui.show_help {
@@ -206,6 +232,11 @@ fn handle_key(
                 interval_ms: engine.interval.as_millis() as u64,
                 temp_unit: ui.temp_unit,
                 theme: ui.theme,
+                cpu_warn_pct: ui.cpu_warn_pct,
+                mem_warn_pct: ui.mem_warn_pct,
+                temp_warn_c: ui.temp_warn_c,
+                hide_virtual_disks: ui.hide_virtual_disks,
+                hide_inactive_interfaces: ui.hide_inactive_interfaces,
             };
             match cfg.save() {
                 Ok(path) => ui.set_status(format!("Saved config to {}", path.display())),
@@ -221,18 +252,38 @@ fn handle_key(
         KeyCode::Tab => ui.tab = ui.tab.next(),
         KeyCode::BackTab => ui.tab = ui.tab.prev(),
         KeyCode::Down | KeyCode::Char('j') => {
-            ui.scroll = ui.scroll.saturating_add(1).min(ui.max_scroll);
+            if ui.tab == Tab::Processes {
+                ui.proc_nav_delta = ui.proc_nav_delta.saturating_add(1);
+            } else {
+                ui.scroll = ui.scroll.saturating_add(1).min(ui.max_scroll);
+            }
         }
         KeyCode::Up | KeyCode::Char('k') => {
-            ui.scroll = ui.scroll.saturating_sub(1);
+            if ui.tab == Tab::Processes {
+                ui.proc_nav_delta = ui.proc_nav_delta.saturating_sub(1);
+            } else {
+                ui.scroll = ui.scroll.saturating_sub(1);
+            }
         }
         KeyCode::PageDown => {
-            ui.scroll = ui.scroll.saturating_add(10).min(ui.max_scroll);
+            if ui.tab == Tab::Processes {
+                ui.proc_nav_delta = ui.proc_nav_delta.saturating_add(10);
+            } else {
+                ui.scroll = ui.scroll.saturating_add(10).min(ui.max_scroll);
+            }
         }
         KeyCode::PageUp => {
-            ui.scroll = ui.scroll.saturating_sub(10);
+            if ui.tab == Tab::Processes {
+                ui.proc_nav_delta = ui.proc_nav_delta.saturating_sub(10);
+            } else {
+                ui.scroll = ui.scroll.saturating_sub(10);
+            }
         }
-        KeyCode::Home | KeyCode::Char('g') => ui.scroll = 0,
+        KeyCode::Home | KeyCode::Char('g') => {
+            ui.scroll = 0;
+            ui.proc_select_first = true;
+            ui.proc_nav_delta = 0;
+        }
         KeyCode::Char('c') if ui.tab == Tab::Processes => {
             ui.proc_sort = ProcessSort::Cpu;
             ui.scroll = 0;
@@ -245,11 +296,66 @@ fn handle_key(
             ui.proc_sort = ProcessSort::Pid;
             ui.scroll = 0;
         }
+        KeyCode::Char('T') if ui.tab == Tab::Processes => {
+            ui.proc_tree = !ui.proc_tree;
+            ui.scroll = 0;
+            ui.set_status(if ui.proc_tree {
+                "Process view: Tree".into()
+            } else {
+                "Process view: Flat".into()
+            });
+        }
+        KeyCode::Char('x') if ui.tab == Tab::Processes => {
+            if let Some((pid, start_sec, start_usec, name)) = ui.proc_selected_info.clone() {
+                ui.kill_prompt_visible = false;
+                ui.pending_kill = Some(PendingKill {
+                    pid,
+                    start_time_sec: start_sec,
+                    start_time_usec: start_usec,
+                    name,
+                    signal: libc::SIGTERM,
+                });
+            } else {
+                ui.set_status("Select a process with j/k before signaling".into());
+            }
+        }
+        KeyCode::Char('K') if ui.tab == Tab::Processes => {
+            if let Some((pid, start_sec, start_usec, name)) = ui.proc_selected_info.clone() {
+                ui.kill_prompt_visible = false;
+                ui.pending_kill = Some(PendingKill {
+                    pid,
+                    start_time_sec: start_sec,
+                    start_time_usec: start_usec,
+                    name,
+                    signal: libc::SIGKILL,
+                });
+            } else {
+                ui.set_status("Select a process with j/k before signaling".into());
+            }
+        }
         KeyCode::Char('/') if ui.tab == Tab::Processes => {
             ui.filter_mode = true;
         }
         KeyCode::Char('s') if ui.tab == Tab::Disks => {
             engine.trigger_smart_refresh();
+        }
+        KeyCode::Char('v') if ui.tab == Tab::Disks => {
+            ui.hide_virtual_disks = !ui.hide_virtual_disks;
+            ui.scroll = 0;
+            ui.set_status(if ui.hide_virtual_disks {
+                "Disks: hiding virtual disk images".into()
+            } else {
+                "Disks: showing all block devices".into()
+            });
+        }
+        KeyCode::Char('v') if ui.tab == Tab::Network => {
+            ui.hide_inactive_interfaces = !ui.hide_inactive_interfaces;
+            ui.scroll = 0;
+            ui.set_status(if ui.hide_inactive_interfaces {
+                "Network: hiding inactive interfaces".into()
+            } else {
+                "Network: showing all interfaces".into()
+            });
         }
         _ => {}
     }
@@ -257,6 +363,12 @@ fn handle_key(
     if ui.tab != prev_tab {
         ui.scroll = 0;
         ui.max_scroll = 0;
+        ui.proc_selected_key = None;
+        ui.proc_selected_info = None;
+        ui.proc_nav_delta = 0;
+        ui.proc_select_first = false;
+        ui.pending_kill = None;
+        ui.kill_prompt_visible = false;
         engine.set_process_active(ui.tab == Tab::Processes);
     }
 
