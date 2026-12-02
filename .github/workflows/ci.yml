@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            arch: arm64
+            target: aarch64-apple-darwin
+          - os: macos-15-intel
+            arch: x86_64
+            target: x86_64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run unit & fixture tests (default features)
+        run: cargo test --locked
+      - name: Run unit & fixture tests (no-default-features)
+        run: cargo test --locked --no-default-features
+      - name: Build release binary
+        run: cargo build --locked --release
+      - name: Smoke test CLI (--once --json & --bench)
+        run: |
+          ./target/release/istat --version
+          ./target/release/istat --once --json | python3 -c 'import json,sys; s=sys.stdin.read(); json.loads(s); assert "\"ssid\"" not in s'
+          ./target/release/istat --bench 2
+      - name: Upload slice artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: istat-${{ matrix.arch }}
+          path: target/release/istat
+
+  universal:
+    needs: build-and-test
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: istat-x86_64
+          path: dist/x86_64
+      - uses: actions/download-artifact@v4
+        with:
+          name: istat-arm64
+          path: dist/arm64
+      - name: Assemble & verify Universal Binary
+        run: |
+          chmod +x scripts/build-universal.sh dist/x86_64/istat dist/arm64/istat
+          ./scripts/build-universal.sh dist/x86_64/istat dist/arm64/istat target/universal/istat
+          ./target/universal/istat --once

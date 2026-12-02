@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "note": "Sanitized real-hardware telemetry vectors from Intel MBP (x86_64, macOS 13.7.8), Mac Mini M4 (arm64, macOS 27.2.1), and MacBook Air M2 (arm64, macOS 27.2.1). Contains zero serial numbers, SSIDs, BSSIDs, or hostnames.",
+  "smc_vectors": [
+    { "host": "intel_mbp_macos13", "key": "FNum", "data_type": "ui8 ", "data_size": 1, "raw_hex": "02", "expected": 2.0, "tol": 1e-6 },
+    { "host": "intel_mbp_macos13", "key": "F0Ac", "data_type": "fpe2", "data_size": 2, "raw_hex": "23 8c", "expected": 2275.0, "tol": 1e-6 },
+    { "host": "intel_mbp_macos13", "key": "TC0P", "data_type": "sp78", "data_size": 2, "raw_hex": "2f 30", "expected": 47.1875, "tol": 1e-6 },
+    { "host": "intel_mbp_macos13", "key": "TG0P", "data_type": "sp78", "data_size": 2, "raw_hex": "2a e0", "expected": 42.875, "tol": 1e-6 },
+    { "host": "intel_mbp_macos13", "key": "PSTR", "data_type": "sp87", "data_size": 2, "raw_hex": "04 c3", "expected": 9.5234375, "tol": 1e-6 },
+    { "host": "intel_mbp_macos13", "key": "PDTR", "data_type": "flt ", "data_size": 4, "raw_hex": "d7 bd 83 41", "expected": 16.467695, "tol": 1e-4 },
+    { "host": "intel_mbp_macos13", "key": "PCPC", "data_type": "sp87", "data_size": 2, "raw_hex": "03 88", "expected": 7.0625, "tol": 1e-6 },
+
+    { "host": "apple_m4_macos27", "key": "FNum", "data_type": "ui8 ", "data_size": 1, "raw_hex": "01", "expected": 1.0, "tol": 1e-6 },
+    { "host": "apple_m4_macos27", "key": "F0Ac", "data_type": "flt ", "data_size": 4, "raw_hex": "00 00 7a 44", "expected": 1000.0, "tol": 1e-4 },
+    { "host": "apple_m4_macos27", "key": "F0Mx", "data_type": "flt ", "data_size": 4, "raw_hex": "00 20 99 45", "expected": 4900.0, "tol": 1e-4 },
+    { "host": "apple_m4_macos27", "key": "Tp01", "data_type": "flt ", "data_size": 4, "raw_hex": "84 b6 52 42", "expected": 52.678238, "tol": 1e-4 },
+    { "host": "apple_m4_macos27", "key": "PSTR", "data_type": "flt ", "data_size": 4, "raw_hex": "e2 6f a1 41", "expected": 20.17963, "tol": 1e-4 },
+
+    { "host": "apple_m2_mba_macos27", "key": "TB0T", "data_type": "flt ", "data_size": 4, "raw_hex": "30 33 cf 41", "expected": 25.899994, "tol": 1e-4 },
+    { "host": "apple_m2_mba_macos27", "key": "Tp09", "data_type": "flt ", "data_size": 4, "raw_hex": "56 f9 b1 42", "expected": 88.986984, "tol": 1e-4 },
+    { "host": "apple_m2_mba_macos27", "key": "PSTR", "data_type": "flt ", "data_size": 4, "raw_hex": "79 c6 ea 41", "expected": 29.34691, "tol": 1e-4 }
+  ],
+  "nvme_smart_vectors": [
+    {
+      "host": "intel_mbp_macos13",
+      "model": "APPLE SSD SM0256L",
+      "interconnect": "PCI-Express",
+      "critical_warning": 0,
+      "temp_kelvin": 302,
+      "available_spare_pct": 100,
+      "available_spare_threshold_pct": 10,
+      "percentage_used": 15,
+      "data_units_read": 93701717,
+      "data_units_written": 101868534,
+      "power_cycles": 22438,
+      "power_on_hours": 2107,
+      "unsafe_shutdowns": 745,
+      "media_errors": 0,
+      "error_log_entries": 638
+    },
+    {
+      "host": "apple_m4_macos27",
+      "model": "APPLE SSD AP0256Z",
+      "interconnect": "Apple Fabric",
+      "critical_warning": 0,
+      "temp_kelvin": 305,
+      "available_spare_pct": 100,
+      "available_spare_threshold_pct": 99,
+      "percentage_used": 2,
+      "data_units_read": 61847529,
+      "data_units_written": 78168404,
+      "power_cycles": 223,
+      "power_on_hours": 673,
+      "unsafe_shutdowns": 8,
+      "media_errors": 0,
+      "error_log_entries": 0
+    },
+    {
+      "host": "apple_m2_mba_macos27",
+      "model": "APPLE SSD AP2048Z",
+      "interconnect": "Apple Fabric",
+      "critical_warning": 0,
+      "temp_kelvin": 311,
+      "available_spare_pct": 100,
+      "available_spare_threshold_pct": 99,
+      "percentage_used": 1,
+      "data_units_read": 549755813,
+      "data_units_written": 204225750,
+      "power_cycles": 239,
+      "power_on_hours": 3613,
+      "unsafe_shutdowns": 10,
+      "media_errors": 0,
+      "error_log_entries": 0
+    }
+  ]
+}

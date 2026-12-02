@@ -1,0 +1,66 @@
+name: Release Universal Binary
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-slice:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            arch: arm64
+          - os: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.os }}
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --locked
+      - run: cargo test --locked --no-default-features
+      - run: cargo build --locked --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: istat-${{ matrix.arch }}
+          path: target/release/istat
+
+  publish:
+    needs: build-slice
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: istat-x86_64
+          path: dist/x86_64
+      - uses: actions/download-artifact@v4
+        with:
+          name: istat-arm64
+          path: dist/arm64
+      - name: Build Universal Binary tarball & checksum
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          chmod +x scripts/build-universal.sh dist/x86_64/istat dist/arm64/istat
+          ./scripts/build-universal.sh dist/x86_64/istat dist/arm64/istat dist/istat
+          tar -C dist -czf "istat-${TAG}-macos-universal.tar.gz" istat
+          shasum -a 256 "istat-${TAG}-macos-universal.tar.gz" > "istat-${TAG}-macos-universal.tar.gz.sha256"
+          cat "istat-${TAG}-macos-universal.tar.gz.sha256"
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          gh release create "$TAG" \
+            "istat-${TAG}-macos-universal.tar.gz" \
+            "istat-${TAG}-macos-universal.tar.gz.sha256" \
+            --title "istat ${TAG}" \
+            --generate-notes
