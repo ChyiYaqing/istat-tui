@@ -1,11 +1,10 @@
 class Istat < Formula
   desc "Zero-sudo macOS terminal TUI system monitor for Apple Silicon & Intel Macs"
-  homepage "https://github.com/OWNER/istat-tui"
+  homepage "https://github.com/ChyiYaqing/istat-tui"
   version "0.1.0"
   license "MIT"
 
-  # Update OWNER to your GitHub username/org after pushing the v0.1.0 release
-  url "https://github.com/OWNER/istat-tui/releases/download/v#{version}/istat-v#{version}-macos-universal.tar.gz"
+  url "https://github.com/ChyiYaqing/istat-tui/releases/download/v#{version}/istat-v#{version}-macos-universal.tar.gz"
   sha256 "91c280f01845ba1061d7579b88b8bdd4ec68d77ab41dda149fd51a7e6253b397"
 
   depends_on :macos
