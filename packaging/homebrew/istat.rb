@@ -5,7 +5,7 @@ class Istat < Formula
   license "MIT"
 
   url "https://github.com/ChyiYaqing/istat-tui/releases/download/v#{version}/istat-v#{version}-macos-universal.tar.gz"
-  sha256 "91c280f01845ba1061d7579b88b8bdd4ec68d77ab41dda149fd51a7e6253b397"
+  sha256 "b85a2ec3886810ee43161e9acaa508e847be4be40fcf401a96614ad1fd51ff27"
 
   depends_on :macos
   depends_on macos: :ventura
